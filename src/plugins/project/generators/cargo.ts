@@ -8,11 +8,20 @@ import type { ResolvedCapability } from "../types";
 import type { Artifact, GeneratorInput } from "./types";
 
 /**
- * The `tauri` crate floor. The `back` capability calls `exit()` and grants
- * `core:app:allow-exit`, and both exist only since tauri 2.12.0. `tauri-build` versions
- * on its own 2.x line, so its floor stays `"2"`.
+ * The `tauri` crate requirement: 2.12.x and nothing newer. The floor is 2.12 because the
+ * `back` capability calls `exit()` and grants `core:app:allow-exit`, which exist only since
+ * tauri 2.12.0. The ceiling is the tilde: a bare `"2.12"` is a caret in Cargo, so a fresh
+ * resolve takes the newest 2.x (2.13), and the tauri CLI refuses a crate whose major.minor
+ * differs from the app's `@tauri-apps/api` (2.12). The generated shell crate uses the same
+ * requirement. `tauri-build` versions on its own 2.x line, so it stays `"2"`.
+ *
+ * @example
+ * ```ts
+ * import { TAURI_VERSION_REQ } from "../cargo";
+ * const line = `tauri = { version = "${TAURI_VERSION_REQ}" }`; // 'tauri = { version = "~2.12" }'
+ * ```
  */
-const TAURI_VERSION_FLOOR = "2.12";
+export const TAURI_VERSION_REQ = "~2.12";
 
 /**
  * The dependencies only an iOS build compiles: the safe-area hook in the generated
@@ -149,7 +158,7 @@ export function generateCargo(input: GeneratorInput): Artifact[] {
     'tauri-build = { version = "2", features = [] }',
     "",
     "[dependencies]",
-    `tauri = { version = "${TAURI_VERSION_FLOOR}", features = [${features}] }`,
+    `tauri = { version = "${TAURI_VERSION_REQ}", features = [${features}] }`,
     'serde = { version = "1", features = ["derive"] }',
     'serde_json = "1"',
     ...pinnedDeps,

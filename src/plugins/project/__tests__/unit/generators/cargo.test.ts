@@ -67,17 +67,17 @@ describe("generateCargo", () => {
 
   it("enables tray's cargo feature on the tauri dependency", () => {
     const [artifact] = generateCargo(generatorInputFor("macos"));
-    expect(artifact?.content).toContain('tauri = { version = "2.12", features = ["tray-icon"] }');
+    expect(artifact?.content).toContain('tauri = { version = "~2.12", features = ["tray-icon"] }');
   });
 
   it("emits an empty feature list when no capability contributes a cargo feature", () => {
     const [artifact] = generateCargo(generatorInputFor("ios"));
-    expect(artifact?.content).toContain('tauri = { version = "2.12", features = [] }');
+    expect(artifact?.content).toContain('tauri = { version = "~2.12", features = [] }');
   });
 
-  it("raises only the tauri floor to 2.12 — tauri-build keeps its own 2.x line", () => {
+  it("pins tauri to 2.12.x with a tilde (bug: a bare 2.12 is a caret, so cargo takes tauri 2.13 against @tauri-apps/api 2.12) — tauri-build keeps its own 2.x line", () => {
     const toml = cargoFor("macos", []);
-    expect(toml).toContain('tauri = { version = "2.12", features = [] }');
+    expect(toml).toContain('tauri = { version = "~2.12", features = [] }');
     expect(toml).toContain('tauri-build = { version = "2", features = [] }');
   });
 
@@ -106,7 +106,7 @@ describe("generateCargo", () => {
     expect(dependenciesTable(cargoFor("android", [resolve("back")]))).toBe(
       [
         "[dependencies]",
-        'tauri = { version = "2.12", features = [] }',
+        'tauri = { version = "~2.12", features = [] }',
         'serde = { version = "1", features = ["derive"] }',
         'serde_json = "1"',
         "",
@@ -138,7 +138,7 @@ describe("generateCargo", () => {
         'tauri-build = { version = "2", features = [] }',
         "",
         "[dependencies]",
-        'tauri = { version = "2.12", features = [] }',
+        'tauri = { version = "~2.12", features = [] }',
         'serde = { version = "1", features = ["derive"] }',
         'serde_json = "1"',
         'tauri-plugin-haptics = "^2"',
@@ -169,7 +169,7 @@ describe("generateCargo", () => {
     it("is on for ios in the debug profile (bug: the window flag alone does nothing in a release build)", () => {
       const [artifact] = generateCargo(generatorInputFor("ios", "debug"));
 
-      expect(artifact?.content).toContain('tauri = { version = "2.12", features = ["devtools"] }');
+      expect(artifact?.content).toContain('tauri = { version = "~2.12", features = ["devtools"] }');
     });
 
     it.each([
@@ -179,7 +179,7 @@ describe("generateCargo", () => {
     ] as const)("is absent on %s in the %s profile (bug: the inspector compiled into a tester's or player's build)", (target, profile) => {
       const [artifact] = generateCargo(generatorInputFor(target, profile));
 
-      expect(artifact?.content).toContain('tauri = { version = "2.12", features = [] }');
+      expect(artifact?.content).toContain('tauri = { version = "~2.12", features = [] }');
     });
 
     it("stays in the sorted, deduped list (bug: the feature named twice, or Cargo.toml churning its order)", () => {
@@ -190,7 +190,7 @@ describe("generateCargo", () => {
       });
 
       expect(artifact?.content).toContain(
-        'tauri = { version = "2.12", features = ["devtools", "tray-icon"] }'
+        'tauri = { version = "~2.12", features = ["devtools", "tray-icon"] }'
       );
     });
   });
