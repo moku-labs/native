@@ -2,6 +2,7 @@
  * @file project plugin generator — the shell crate's Rust side: `Cargo.toml`, `build.rs`,
  * `src/lib.rs` and `permissions/default.toml`.
  */
+import { TAURI_VERSION_REQ } from "../cargo";
 import type { Artifact } from "../types";
 
 /**
@@ -121,7 +122,7 @@ const CARGO_TOML = [
   "publish = false",
   "",
   "[dependencies]",
-  'tauri = { version = "2.12" }',
+  `tauri = { version = "${TAURI_VERSION_REQ}" }`,
   'serde = "1"',
   'serde_json = "1"',
   "",

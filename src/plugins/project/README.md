@@ -88,7 +88,7 @@ namespaced API slice does.
 | Path (under `projectDir`) | Generator | What it carries |
 |---|---|---|
 | `src-tauri/tauri.conf.json` | `generators/tauri-conf.ts` | identity, web build/dev wiring (with `build.removeUnusedCommands` in the store profile), the main window (title, `app.backgroundColor`, `devtools` in an iOS debug build), bundle metadata, Apple signing, the Android `versionCode`, a `plugins.<name>` block per **configured** capability |
-| `src-tauri/Cargo.toml` | `generators/cargo.ts` | package manifest, `tauri` (floor `2.12`) with its cargo features (`devtools` in an iOS debug build), one pinned crate per plugin-backed capability, the `[profile.release]` size table, and the iOS-only `objc2` table |
+| `src-tauri/Cargo.toml` | `generators/cargo.ts` | package manifest, `tauri` (`~2.12`, the 2.12.x line of `@tauri-apps/api`) with its cargo features (`devtools` in an iOS debug build), one pinned crate per plugin-backed capability, the `[profile.release]` size table, and the iOS-only `objc2` table |
 | `src-tauri/build.rs` | `generators/build-script.ts` | `tauri_build::build()` — without it capabilities are never compiled in and `tauri build` fails |
 | `src-tauri/src/lib.rs`, `src/main.rs` | `generators/rust.ts` | mobile entry point + one `.plugin(...)` line per capability + the iOS `.setup` hook: the safe area, and the idle timer with `app.keepScreenOn` |
 | `src-tauri/capabilities/default.json` | `generators/capabilities.ts` | `core:default` + every capability permission, scoped to Tauri's platform id (`macOS`, `iOS`, `windows`, `linux`, `android`) |
@@ -951,7 +951,15 @@ itself, the press listener's permissions are already inside `core:default`, and
 `core:app:allow-exit` is not even in `core:app:default`. It is Android-only, like `tray` is
 desktop-only: the hardware back button exists only there, so every other target-set drops
 the row. `exit` and `core:app:allow-exit` exist since tauri 2.12.0, which is why the
-generated `Cargo.toml` pins `tauri = { version = "2.12" }`.
+generated `Cargo.toml` pins `tauri = { version = "~2.12" }`.
+
+**Why a tilde.** A bare `"2.12"` is a caret in Cargo (`>=2.12, <3`), so a build with no
+`Cargo.lock` takes the newest 2.x — tauri 2.13 — while the app pins `@tauri-apps/api` 2.12,
+and the tauri CLI refuses a crate and npm package on different major.minor lines. `~2.12`
+stays on 2.12.x, in the app crate and in the generated shell crate alike
+(`TAURI_VERSION_REQ` in `generators/cargo.ts`), and `@tauri-apps/cli` is pinned `~2.12` in
+this package to match. Moving to tauri 2.13 is one change: the constant, the CLI pin, and
+the game's `@tauri-apps/api`.
 
 `haptics` names its four commands because the plugin ships no default permission set. It
 needs no manifest entry: the plugin merges `android.permission.VIBRATE` itself.

@@ -32,6 +32,10 @@ describe("generateShell", () => {
     expect(shellFile("store", "Cargo.toml")).toContain('links = "tauri-plugin-moku-shell"');
   });
 
+  it("Cargo.toml pins tauri to 2.12.x (bug: a caret lets cargo take tauri 2.13 against @tauri-apps/api 2.12)", () => {
+    expect(shellFile("store", "Cargo.toml")).toContain('tauri = { version = "~2.12" }');
+  });
+
   it("MokuShellProfile.DEBUG follows the profile (bug: WebView debugging left on in a store app)", () => {
     const debugProfile = "android/src/main/java/app/moku/shell/MokuShellProfile.kt";
 
