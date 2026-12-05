@@ -593,4 +593,25 @@ export type Api = {
    * ```
    */
   getDebugKeystore(): DebugKeystore;
+  /**
+   * Names the local Cargo packages of the generated `<projectDir>/src-tauri/Cargo.toml`: its
+   * `[package]` name, then the key of every `[dependencies]` line written as
+   * `<name> = { path = "…" }` (the generated shell and purchases crates). A crates.io crate is
+   * never listed. The order is fixed: the app package first, then the path crates sorted by
+   * name. The build plugin hands the list to `cargo clean -p` when the shared Rust cache holds
+   * another copy's output of these crates. Reads the file `generate` wrote, so call it after
+   * the generate phase.
+   *
+   * @returns The absolute manifest path and the local package names, the app package first.
+   * @throws {Error} `[native] No generated Cargo.toml at "<path>".` when codegen has not
+   *   written the manifest yet.
+   * @example
+   * ```ts
+   * // The build plugin, before the compile: which crates a foreign copy may have left in the shared target.
+   * const { manifestPath, packages } = await ctx.require(projectPlugin).getLocalCrates();
+   * // manifestPath: "/repo/app/.moku/tauri/src-tauri/Cargo.toml"
+   * // packages: ["a-memory-missing", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"]
+   * ```
+   */
+  getLocalCrates(): Promise<{ manifestPath: string; packages: readonly string[] }>;
 };

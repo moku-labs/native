@@ -238,6 +238,53 @@ export type Api = {
   getVersion(): Promise<{ cliVersion: string } | undefined>;
 
   /**
+   * Cleans named packages from a cargo target (`cargo clean --release -p <name> ...`) — the
+   * surgical clean the shared Rust target needs when another game copy built different JS
+   * into the local crates. Runs in the manifest's directory; output is scrubbed like every
+   * one-shot verb. An empty `packages` list resolves at once without spawning.
+   *
+   * @param opts - Clean options.
+   * @param opts.manifestPath - Absolute path of the `Cargo.toml` to clean against.
+   * @param opts.targetDir - The shared cargo target directory.
+   * @param opts.packages - Package names to clean, one `-p` each.
+   * @param opts.triple - Cross-compile triple (`--target`); omitted cleans the host directory.
+   * @returns The completed run's result (a zero result without a spawn for no packages).
+   * @throws {Error} A classified `TauriError` on a non-zero exit.
+   * @example
+   * ```ts
+   * // The build plugin's shared-target pass: another copy owns the shell crate's last build.
+   * const deps = { tauri: ctx.require(tauriPlugin) };
+   * await deps.tauri.cargoClean({
+   *   manifestPath,
+   *   targetDir,
+   *   packages: ["tauri-plugin-moku-shell"],
+   *   triple: "aarch64-linux-android"
+   * }); // { code: 0, stdout, stderr, durationMs }
+   * ```
+   */
+  cargoClean(opts: {
+    manifestPath: string;
+    targetDir: string;
+    packages: readonly string[];
+    triple?: string | undefined;
+  }): Promise<RunResult>;
+
+  /**
+   * Probes the Rust toolchain (`rustc -V`) in `<projectDir>/src-tauri` when it exists (rustup
+   * picks the toolchain by cwd), else in the run cwd. Never throws.
+   *
+   * @returns The first non-empty trimmed output line, or `undefined` when rustc exits non-zero,
+   *   cannot be spawned, or prints nothing.
+   * @example
+   * ```ts
+   * // The build plugin's toolchain stamp: a changed rustc invalidates the shared target.
+   * const rustc = await ctx.require(tauriPlugin).rustcVersion(); // "rustc 1.91.0 (f8297e351 2025-10-28)"
+   * if (rustc !== undefined && rustc !== stamp.rustc) await resetSharedTarget();
+   * ```
+   */
+  rustcVersion(): Promise<string | undefined>;
+
+  /**
    * Returns the resolved `node` + `tauri.js` pair every verb spawns with, so
    * `project.patchMobile` can write the same invocation into the generated Xcode/Gradle
    * build scripts (tauri emits a bare `node tauri`, which does not exist).

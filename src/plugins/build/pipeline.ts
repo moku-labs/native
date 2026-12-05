@@ -10,7 +10,15 @@ import { collectArtifacts } from "./collect";
 import { runCompileAndBundle } from "./compile";
 import { runIconsPhase } from "./icons";
 import { emitPhase, profileOf } from "./phase";
-import type { BuildContext, BuildDeps, BuildResult, PhaseTiming, RunOptions } from "./types";
+import { realBuildSeams } from "./seams";
+import type {
+  BuildContext,
+  BuildDeps,
+  BuildResult,
+  BuildSeams,
+  PhaseTiming,
+  RunOptions
+} from "./types";
 
 /** Mobile packaging targets — the only two with a `gen/<platform>` init + completeness gate. */
 const MOBILE_TARGETS: ReadonlySet<Target> = new Set(["ios", "android"]);
@@ -225,6 +233,7 @@ export async function runPrepare(
  * @param ctx - The build pipeline's domain context.
  * @param deps - The resolved project/tauri APIs.
  * @param opts - The target plus the platform build flags (`simulator`, `aab`, `debug`, `dev`).
+ * @param seams - The impure parts of the shared Rust cache (default: the real ones).
  * @returns The completed pipeline's result, with all six phase timings and the profile.
  * @throws {Error} Whatever the failing phase throws (already reported via native:phase), or
  *   the debug-target or `debug` + `dev` refusal (before any phase event).
@@ -232,7 +241,8 @@ export async function runPrepare(
 export async function runPipeline(
   ctx: BuildContext,
   deps: BuildDeps,
-  opts: RunOptions
+  opts: RunOptions,
+  seams: BuildSeams = realBuildSeams(ctx)
 ): Promise<BuildResult> {
   // Refuse a run no profile can build before any phase starts, then start the clock.
   const { target } = opts;
@@ -244,7 +254,7 @@ export async function runPipeline(
   const phases: PhaseTiming[] = [...(await runPrepare(ctx, deps, target, profile))];
 
   // Compile and bundle in one subprocess, recording both phase timings.
-  const { compileDurationMs, bundleDurationMs } = await runCompileAndBundle(ctx, deps, opts);
+  const { compileDurationMs, bundleDurationMs } = await runCompileAndBundle(ctx, deps, opts, seams);
   phases.push(
     { phase: "compile", durationMs: compileDurationMs },
     { phase: "bundle", durationMs: bundleDurationMs }

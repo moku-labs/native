@@ -19,6 +19,8 @@ app.tauri.mobileInit({ target: "ios" | "android" }): Promise<RunResult>
 app.tauri.dev({ target?, onOutput? }): Promise<DevHandle>
 app.tauri.getVersion(): Promise<{ cliVersion: string } | undefined>
 app.tauri.getRunner(): { nodePath: string; tauriJsPath: string }
+app.tauri.cargoClean({ manifestPath, targetDir, packages, triple? }): Promise<RunResult>
+app.tauri.rustcVersion(): Promise<string | undefined>
 ```
 
 - **`icon`** — regenerates the icon set from a source image (`tauri icon`), always with an
@@ -82,6 +84,28 @@ app.tauri.getRunner(): { nodePath: string; tauriJsPath: string }
   bypasses the scrub pipeline.
 - **`version`** — probes CLI presence/version via `tauri info` (used by `doctor`). Returns `null`
   when the CLI can't be invoked, rather than throwing.
+
+- **`cargoClean`** — a plain `cargo clean` (not a tauri verb) limited to the named packages of
+  the release profile, so a shared Rust target is cleaned surgically instead of wiped:
+  `cargo clean --manifest-path <m> --target-dir <d> --release [--target <triple>] -p <pkg> …`
+  (one `-p` per package; no `triple` cleans the host directory). It runs in the manifest's
+  directory, and its output is scrubbed and a non-zero exit classified exactly like the other
+  one-shot verbs. An empty `packages` list resolves `{ code: 0, stdout: "", stderr: "",
+  durationMs: 0 }` without spawning — a `cargo clean` with no `-p` would wipe the whole target.
+
+  ```ts
+  await app.tauri.cargoClean({
+    manifestPath,
+    targetDir,
+    packages: ["tauri-plugin-moku-shell"],
+    triple: "aarch64-linux-android"
+  });
+  ```
+- **`rustcVersion`** — runs `rustc -V` in `<projectDir>/src-tauri` when it exists (rustup picks
+  the toolchain by cwd), else in the one-shot cwd, and returns the first non-empty trimmed output
+  line (e.g. `rustc 1.91.0 (f8297e351 2025-10-28)`). Never throws: a non-zero exit, a spawn
+  failure (no `rustc` on PATH) or empty output is `undefined`, so a caller can skip a toolchain
+  stamp check when there is no version to compare.
 
 Non-zero one-shot exits throw a `TauriError` carrying the scrubbed output tail and an actionable
 `[native]`-formatted message. Patterns are tested **per line**, against **both** streams

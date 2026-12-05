@@ -63,6 +63,7 @@ namespaced API slice does.
 | `icon.ts` | the embedded 1024x1024 placeholder PNG |
 | `clean.ts` | target-scoped destructive cleanup behind the clean guards |
 | `page-agent.ts` | the editor-agent scan of the built page (`detectPageAgent`) |
+| `local-crates.ts` | the local Cargo packages of the generated `Cargo.toml` — the app package and every path crate (`getLocalCrates`) |
 | `paths.ts` | **the one owner of path normalization/containment** — realpath resolution, case rules, the project-anchor walk, and the "is this derived state?" / "may we deliver here?" predicates shared by `clean.ts`, `validate.ts` and (via the API) `build`'s collect guard |
 | `generators/*.ts` | one generated artifact each (see the table below) |
 | `generators/shell/*.ts` | the shell plugin crate: `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `page-script.ts` (the page contract), `android.ts` (the Kotlin library module), `index.ts` (orchestration) |
@@ -171,6 +172,9 @@ app.project.getRegistryRows(); // => copies of the 8 registry rows (consumed by 
 app.project.getRequiredFiles({ target: "android" }); // => required gen/android file set (consumed by doctor)
 app.project.getDebugKeystore();
 // => { path: "/home/me/.android/debug.keystore" | undefined, createCommand: 'mkdir -p "…" && keytool …' } (consumed by doctor)
+await app.project.getLocalCrates();
+// => { manifestPath: "<projectDir>/src-tauri/Cargo.toml",
+//      packages: ["my-app", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"] } (consumed by build)
 ```
 
 - `generate({ target, profile? })` — writes/refreshes every pure artifact for a target into
@@ -222,6 +226,14 @@ app.project.getDebugKeystore();
   (`<home>/.android/debug.keystore`, home from `HOME`, else `USERPROFILE`) and the
   `mkdir -p … && keytool …` command that creates it. Never throws and never touches the
   filesystem; doctor's debug-keystore check reads it instead of keeping its own copy of the rule.
+- `getLocalCrates()` — the local Cargo packages of the generated `src-tauri/Cargo.toml` (read
+  from disk, so call it after `generate`): the `[package]` name first, then the key of every
+  `[dependencies]` line written as `<name> = { path = "…" }` (the shell and purchases crates),
+  sorted by name, plus the manifest's absolute path. A crates.io crate, a `[build-dependencies]`
+  entry and a target table are never listed. `build` hands the list to `cargo clean -p` when the
+  shared Rust cache holds another copy's output of these crates. A missing manifest throws
+  `[native] No generated Cargo.toml at "<path>".` with the way out (run the build again; codegen
+  writes it). `clean` does not touch the shared cache: delete `<cacheDir>` by hand to reset it.
 
 ## Mobile presentation
 

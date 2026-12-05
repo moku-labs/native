@@ -22,6 +22,7 @@
 
 - **The composition IS the permission surface.** Declare `{ name: "notification" }` once in `config.system` and the capability registry resolves it into npm/crate dependencies, Rust plugin init, capability JSON, and mobile permission needs — no hand-edited `tauri.conf.json`, no drifting plist.
 - **Generated, gitignored, regenerable.** `.moku/tauri/` is build output, not source. Delete it, run a build, and the write-if-changed generators reproduce it byte-for-byte — the "minimal troubles" promise lives here.
+- **Worktree copies of a game share one Rust build.** iOS and Android builds compile into a cache under `~/Library/Caches/moku-native` (`~/.cache/moku-native` on Linux) keyed by the git common directory, so a second worktree of the same repository does not recompile the world; set `CARGO_TARGET_DIR` to opt out. See the [build plugin](./src/plugins/build/README.md#shared-rust-cache).
 - **One subprocess seam.** Only the `tauri` plugin spawns processes — everything reaching `@tauri-apps/cli` goes through its argv builders, entropy-gated secret scrubbing, error taxonomy, and process-group dev lifecycle.
 - **A packager, not a runtime.** Node-only, the deploy/CLI analogue for native packaging. Nothing here executes inside your shipped app; your web app stays exactly what it was.
 - **Secrets stay in env vars.** Config carries env-var *references* only (`signing.android.keystorePasswordEnv`), doctor checks presence without reading values, and every subprocess output line is scrubbed before it can reach a log.

@@ -128,7 +128,7 @@ export function bundlePatterns(
  * isStrictlyInside("/out/macos/App.dmg", "/out/macos"); // true
  * ```
  */
-function isStrictlyInside(child: string, parent: string): boolean {
+export function isStrictlyInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }

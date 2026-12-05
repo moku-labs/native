@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,13 +18,15 @@ import { bundleLayout } from "../../../project/layout";
 import { comparableRealPath } from "../../../project/paths";
 import type { CompletenessResult, PageAgentResult, StaleTree } from "../../../project/types";
 import { tauriPlugin } from "../../../tauri";
-import type { BuildOptions, RunResult } from "../../../tauri/types";
+import type { BuildOptions, RunResult, Api as TauriApi } from "../../../tauri/types";
 import { createBuildApi } from "../../api";
 import { bundleRoot, collectArtifacts } from "../../collect";
 import { runCompileAndBundle } from "../../compile";
 import { ICON_SOURCE_STAMP_FILE, runIcons } from "../../icons";
 import { runCodegen, runPipeline, runPrepare, runScaffold } from "../../pipeline";
+import { realBuildSeams } from "../../seams";
 import type { BuildContext, BuildDeps } from "../../types";
+import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
 
 // A spy that calls through: the fixtures stay real, and a test can read what collect was handed.
 vi.mock(import("../../collect"), async importOriginal => {
@@ -32,8 +34,19 @@ vi.mock(import("../../collect"), async importOriginal => {
   return { ...actual, collectArtifacts: vi.fn(actual.collectArtifacts) };
 });
 
+// R4-6: every build of this file that passes no seams gets fakes (temp cache root, no git), never
+// the real ~/Library/Caches/moku-native. Tests of the cache itself pass `createSeams(sandbox)`.
+vi.mock(import("../../seams"), async importOriginal => {
+  const actual = await importOriginal();
+  const { fakeBuildSeams } = await import("../fake-seams");
+  return { ...actual, realBuildSeams: fakeBuildSeams };
+});
+
 /** The resolved runner pair the tauri mock hands to `project.patchMobile`. */
 const RUNNER: TauriRunner = { nodePath: "/usr/bin/node", tauriJsPath: "/cli/tauri.js" };
+
+/** The options `tauri.cargoClean` takes. */
+type CargoCleanOptions = Parameters<TauriApi["cargoClean"]>[0];
 
 /** A successful one-shot verb result. */
 const okResult = (): RunResult => ({ code: 0, stdout: "", stderr: "", durationMs: 1 });
@@ -53,7 +66,11 @@ function createProjectMock(iconSource: string) {
     detectPageAgent: vi.fn(async (): Promise<PageAgentResult> => ({ agent: false })),
     checkShellLinked: vi.fn((_opts: { target: "ios" | "android"; profile?: BuildProfile }) =>
       Promise.resolve()
-    )
+    ),
+    getLocalCrates: vi.fn(async () => ({
+      manifestPath: "/unused/src-tauri/Cargo.toml",
+      packages: [] as readonly string[]
+    }))
   };
 }
 
@@ -67,7 +84,9 @@ function createTauriMock() {
       opts.onTick?.({ crate: "demo" });
       opts.onOutput?.("Bundling app.dmg");
       return okResult();
-    })
+    }),
+    cargoClean: vi.fn(async (_opts: CargoCleanOptions): Promise<RunResult> => okResult()),
+    rustcVersion: vi.fn(async (): Promise<string | undefined> => undefined)
   };
 }
 
@@ -126,6 +145,13 @@ function createMocks(overrides?: {
       addSink: vi.fn(),
       reset: vi.fn(),
       clearSinks: vi.fn()
+    },
+    env: {
+      get: vi.fn(() => undefined),
+      require: vi.fn(),
+      has: vi.fn(() => false),
+      getPublic: vi.fn(() => ({})),
+      getPublicMap: vi.fn(() => new Map<string, string>())
     },
     // build declares neither config nor state — core hands every plugin the empty objects.
     config: {},
@@ -1166,6 +1192,89 @@ describe("debug and dev profiles (A26, F133)", () => {
     expect(emit).toHaveBeenCalledWith(
       "native:complete",
       expect.objectContaining({ outPath: result.outPath, profile: "store" })
+    );
+  });
+});
+
+describe("the default seams of this file (R4-6)", () => {
+  it("createBuildApi and runCompileAndBundle without seams get fakes: a temp cache root and no git (bug: a test build writes into the real ~/Library/Caches/moku-native while another session builds there)", () => {
+    const { ctx } = createMocks();
+
+    const { cacheRoot, fs } = realBuildSeams(ctx).sharedTarget;
+
+    expect(cacheRoot?.startsWith(tmpdir())).toBe(true);
+    expect(cacheRoot?.startsWith(homedir())).toBe(false);
+    expect(fs.hasEntry(path.join(process.cwd(), ".git"))).toBe(false);
+  });
+});
+
+describe("the shared Rust cache through createBuildApi (B8)", () => {
+  let projectDir: string;
+  let outDir: string;
+  let sandbox: Sandbox;
+
+  /** Drops a release apk where the collect phase globs for it. */
+  async function seedAndroidApk(): Promise<void> {
+    const layout = bundleLayout("android");
+    const apkDirectory = path.join(
+      bundleRoot(projectDir, layout),
+      layout.genDirectory ?? "",
+      "app/build/outputs/apk/universal/release"
+    );
+    await mkdir(apkDirectory, { recursive: true });
+    await writeFile(path.join(apkDirectory, "app-universal-release.apk"), "apk-bytes", "utf8");
+  }
+
+  beforeEach(async () => {
+    sandbox = await createSandbox();
+    projectDir = path.join(sandbox.root, "memory", ".moku", "tauri");
+    outDir = path.join(sandbox.root, "out");
+    // The project directory sits in a git repository, so the shared cache applies.
+    await mkdir(path.join(sandbox.root, "memory", ".git"), { recursive: true });
+    await mkdir(projectDir, { recursive: true });
+    await seedAndroidApk();
+  });
+
+  afterEach(async () => {
+    await sandbox.dispose();
+  });
+
+  it("run threads the seams to compile: the android build gets CARGO_TARGET_DIR in the fake cache (bug: seams dropped on the way, the real cache is used)", async () => {
+    const { ctx, deps, tauri } = createMocks({ projectDir, outDir });
+
+    await createBuildApi(ctx, deps, createSeams(sandbox)).run({ target: "android" });
+
+    expect(tauri.build).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: {
+          MOKU_NATIVE_PROFILE: "store",
+          CARGO_TARGET_DIR: path.join(
+            cacheDirOf(sandbox, projectDir),
+            "toolchains",
+            "unknown",
+            "target"
+          )
+        }
+      })
+    );
+  });
+
+  it("runAll threads the seams to every target's compile (bug: runAll falls back to the real seams)", async () => {
+    const { ctx, deps, tauri } = createMocks({ projectDir, outDir, targets: ["android"] });
+
+    await createBuildApi(ctx, deps, createSeams(sandbox)).runAll();
+
+    expect(tauri.build).toHaveBeenCalledWith(
+      expect.objectContaining({
+        env: expect.objectContaining({
+          CARGO_TARGET_DIR: path.join(
+            cacheDirOf(sandbox, projectDir),
+            "toolchains",
+            "unknown",
+            "target"
+          )
+        })
+      })
     );
   });
 });

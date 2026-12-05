@@ -4,7 +4,8 @@
  */
 import { profileOf } from "./phase";
 import { assertDebugTargets, runPipeline, runPrepare } from "./pipeline";
-import type { Api, BuildContext, BuildDeps, BuildResult } from "./types";
+import { realBuildSeams } from "./seams";
+import type { Api, BuildContext, BuildDeps, BuildResult, BuildSeams } from "./types";
 
 /**
  * Creates the build pipeline API — `prepare` runs the three phases that make the
@@ -17,9 +18,15 @@ import type { Api, BuildContext, BuildDeps, BuildResult } from "./types";
  *
  * @param ctx - Plugin context (global config, log, emits native:phase/native:complete).
  * @param deps - The project/tauri API slices the pipeline calls.
+ * @param seams - The impure parts of the shared Rust cache (cache root, git, process liveness,
+ *   clock, wait); the real ones unless a test passes fakes.
  * @returns The `build` plugin's public API.
  */
-export function createBuildApi(ctx: BuildContext, deps: BuildDeps): Api {
+export function createBuildApi(
+  ctx: BuildContext,
+  deps: BuildDeps,
+  seams: BuildSeams = realBuildSeams(ctx)
+): Api {
   return {
     /**
      * Implements {@link Api.prepare}.
@@ -39,7 +46,7 @@ export function createBuildApi(ctx: BuildContext, deps: BuildDeps): Api {
      * @returns See {@link Api.run}.
      */
     run(opts) {
-      return runPipeline(ctx, deps, opts);
+      return runPipeline(ctx, deps, opts, seams);
     },
 
     /**
@@ -58,13 +65,18 @@ export function createBuildApi(ctx: BuildContext, deps: BuildDeps): Api {
         // Sequential by design (spec/03 §Overview) — all five targets share one Cargo
         // `target/` lock; Promise.all would only contend, never parallelize.
         results.push(
-          await runPipeline(ctx, deps, {
-            target,
-            simulator: opts.simulator,
-            aab: opts.aab,
-            debug: opts.debug,
-            dev: opts.dev
-          })
+          await runPipeline(
+            ctx,
+            deps,
+            {
+              target,
+              simulator: opts.simulator,
+              aab: opts.aab,
+              debug: opts.debug,
+              dev: opts.dev
+            },
+            seams
+          )
         );
       }
       return results;

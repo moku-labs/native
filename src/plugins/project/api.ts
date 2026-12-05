@@ -20,6 +20,7 @@ import type { GeneratorInput } from "./generators/types";
 import { placeholderIconPng } from "./icon";
 import type { BundleLayout } from "./layout";
 import { bundleLayout, genDirectoryPath } from "./layout";
+import { readLocalCrates } from "./local-crates";
 import { completeness, requiredFiles } from "./mobile/completeness";
 import { patchAndroidIcon } from "./mobile/icon";
 import { setAsideStaleMobileTree } from "./mobile/identity";
@@ -363,6 +364,14 @@ export function createProjectApi(ctx: ProjectContext): Api {
    */
   const getDebugKeystore = (): DebugKeystore => resolveDebugKeystore(ctx.env);
 
+  /**
+   * Implements {@link Api.getLocalCrates} over `ctx.global.projectDir`.
+   *
+   * @returns See {@link Api.getLocalCrates}.
+   * @throws {Error} See {@link Api.getLocalCrates}.
+   */
+  const getLocalCrates = () => readLocalCrates(ctx.global.projectDir);
+
   return {
     generate: generateArtifacts,
     getBundleLayout,
@@ -380,6 +389,7 @@ export function createProjectApi(ctx: ProjectContext): Api {
     isKnownCapability,
     getRegistryRows: registryRows,
     getRequiredFiles,
-    getDebugKeystore
+    getDebugKeystore,
+    getLocalCrates
   };
 }
