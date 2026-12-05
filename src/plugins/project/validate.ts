@@ -38,6 +38,9 @@ const STILL_IMAGE_PATTERN = /\.(?:png|webp)$/i;
 /** The two orientations the launch aspect range is read in. */
 const LAUNCH_ORIENTATION_PATTERN = /^(?:portrait|landscape)$/;
 
+/** A BCP 47 tag: a language of 2 or 3 letters, then subtags such as a script or a region. */
+const LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z\d]{2,8})*$/i;
+
 /** The longest the launch still may wait for `ready()`, in ms. */
 const MAX_HOLD_MS = 60_000;
 
@@ -206,6 +209,44 @@ function assertIosConfig(ios: Config["ios"]): void {
 
   for (const [key, value] of Object.entries(ios?.infoPlist ?? {})) {
     assertPlistValue(`ios.infoPlist.${key}`, value);
+  }
+}
+
+/**
+ * Validates `app.localizations`, when set: a non-empty array of language tags, none listed
+ * twice with case ignored. Each tag becomes a folder name (`<tag>.lproj`) and XML text.
+ * Config arrives as plain JS too, so the `string[]` type is not trusted.
+ *
+ * @param localizations - The configured list, or undefined when unset.
+ * @throws {Error} When the value is not such a list, naming `app.localizations`.
+ * @example
+ * ```ts
+ * assertLocalizations(["en", "pt-BR"]); // ok
+ * assertLocalizations(["en", "EN"]); // throws: [native] app.localizations lists "EN" twice.
+ * ```
+ */
+function assertLocalizations(localizations: unknown): void {
+  if (localizations === undefined) return;
+  if (!Array.isArray(localizations) || localizations.length === 0) {
+    throw new Error(
+      '[native] app.localizations must be a non-empty array of language tags.\n  List what the app ships, the development language first, such as ["en", "ru"], or unset it.'
+    );
+  }
+
+  const seen = new Set<string>();
+  for (const tag of localizations as readonly unknown[]) {
+    // The type first: a pattern test reads any value as its text.
+    if (typeof tag !== "string" || !LANGUAGE_TAG_PATTERN.test(tag)) {
+      throw new Error(
+        `[native] app.localizations "${String(tag)}" is not a valid BCP 47 language tag.\n  Use tags such as "en", "pt-BR" or "zh-Hans".`
+      );
+    }
+    if (seen.has(tag.toLowerCase())) {
+      throw new Error(
+        `[native] app.localizations lists "${tag}" twice.\n  Keep each language tag once; case does not tell two tags apart.`
+      );
+    }
+    seen.add(tag.toLowerCase());
   }
 }
 
@@ -460,13 +501,14 @@ function assertDeepLinkScheme(global: Readonly<Config>): void {
  * Validates the global config at composition time — throws `[native]`-formatted errors
  * for missing app identity, missing web wiring, values that would break out of the
  * generated file they are written into, a window colour, orientation, adaptive icon
- * inset or launch still outside its allowed shape, an `ios` block a build could not use, a `projectDir`
- * outside the project, an `outDir` this app must not deliver into, unknown `config.system`
- * names, or a `deep-link` composition missing its scheme.
+ * inset, launch still or localizations list outside its allowed shape, an `ios` block a build
+ * could not use, a `projectDir` outside the project, an `outDir` this app must not deliver
+ * into, unknown `config.system` names, or a `deep-link` composition missing its scheme.
  *
  * @param global - Frozen global framework config.
  * @throws {Error} When identity, web wiring, interpolated values, presentation fields, the
- *   `ios` block, derived directories, system names, or deep-link config are invalid.
+ *   localizations, the `ios` block, derived directories, system names, or deep-link config are
+ *   invalid.
  */
 export function validateProjectConfig(global: Readonly<Config>): void {
   // Stanza 1 — identity and web wiring. Every field below lands verbatim in
@@ -531,6 +573,7 @@ export function validateProjectConfig(global: Readonly<Config>): void {
     'Use a version such as "16.0".'
   );
   assertIosConfig(global.ios);
+  assertLocalizations(global.app.localizations);
 
   // Stanza 3 — the directories this framework writes into and deletes from. projectDir is
   // checked with the same containment rule the destructive clean guard uses, so a

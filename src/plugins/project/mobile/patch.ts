@@ -8,8 +8,9 @@
  * background from the same colour), `launch-still.ts` (the Android launch still from
  * `app.launch`), `runner.ts` (the Xcode / Android-Studio runner command),
  * `xcode-settings.ts` (the iOS entitlements-modification setting that makes a REBUILD work),
- * `ios-project.ts` (the iOS deployment target and privacy manifest) and `ios-plist.ts` (the
- * debug keys a debug build left in the iOS `Info.plist`).
+ * `ios-project.ts` (the iOS deployment target and privacy manifest), `localizations.ts` (what
+ * `app.localizations` declares on both platforms) and `ios-plist.ts` (the debug keys a debug
+ * build left in the iOS `Info.plist`).
  */
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -26,6 +27,11 @@ import type {
 import { patchIosInfoPlist } from "./ios-plist";
 import { patchDeploymentTarget, patchPrivacyManifest, readPrivacyManifest } from "./ios-project";
 import { patchAndroidLaunchStill, readLaunchImage } from "./launch-still";
+import {
+  assertAndroidLocalizations,
+  patchAndroidLocalizations,
+  patchIosLocalizations
+} from "./localizations";
 import { patchAndroidManifest } from "./manifest";
 import { patchAndroidProfile } from "./profile";
 import { patchRunner } from "./runner";
@@ -58,9 +64,9 @@ function mergePatchResults(...results: readonly PatchResult[]): PatchResult {
 
 /**
  * The iOS half of {@link patchMobile}: the Xcode entitlements-modification setting, the
- * deployment target, the privacy manifest, outside the debug profile the removal of the debug
- * `Info.plist` keys, then the runner command when the caller supplies a runner. A tree that
- * was never initialised is left alone and reports nothing.
+ * deployment target, the privacy manifest, the language folders, outside the debug profile the
+ * removal of the debug `Info.plist` keys, then the runner command when the caller supplies a
+ * runner. A tree that was never initialised is left alone and reports nothing.
  *
  * @param options - What to patch.
  * @param options.projectDirectory - The Tauri project root.
@@ -70,9 +76,11 @@ function mergePatchResults(...results: readonly PatchResult[]): PatchResult {
  * @param options.privacyManifest - `ios.privacyManifest`; unset removes one a previous pass
  *   added.
  * @param options.profile - The build profile of this pass.
+ * @param options.localizations - `app.localizations`; unset removes what a previous pass
+ *   declared.
  * @returns The paths patched vs. left unchanged, merged over every patch.
  * @throws {Error} When the privacy manifest source is missing (before anything is written),
- *   a project file lacks a line a patch needs, or a debug key in `Info.plist` has no value.
+ *   a project file lacks a line a patch needs, or an `Info.plist` key has no value.
  */
 async function patchIos(options: {
   projectDirectory: string;
@@ -81,6 +89,7 @@ async function patchIos(options: {
   minimumVersion: string;
   privacyManifest: string | undefined;
   profile: BuildProfile;
+  localizations: readonly string[] | undefined;
 }): Promise<PatchResult> {
   const { projectDirectory, genDirectory, runner } = options;
 
@@ -98,7 +107,12 @@ async function patchIos(options: {
     options.minimumVersion
   );
   const privacyResult = await patchPrivacyManifest(projectDirectory, genDirectory, manifest);
-  const iosResults = [settingsResult, deploymentResult, privacyResult];
+  const localizationResult = await patchIosLocalizations(
+    projectDirectory,
+    genDirectory,
+    options.localizations
+  );
+  const iosResults = [settingsResult, deploymentResult, privacyResult, localizationResult];
 
   // A debug build merged its keys into Info.plist for good: only that profile keeps them.
   if (options.profile !== "debug") {
@@ -117,7 +131,8 @@ async function patchIos(options: {
 /**
  * The Android half of {@link patchMobile}: the build-profile patches, the release signing
  * block, the main activity's manifest attributes, the status bar style, the window
- * background, the launch still, then the runner command when the caller supplies a runner.
+ * background, the launch still, the locale config, then the runner command when the caller
+ * supplies a runner.
  *
  * @param options - What to patch.
  * @param options.projectDirectory - The Tauri project root.
@@ -129,10 +144,13 @@ async function patchIos(options: {
  *   window background follow.
  * @param options.profile - The Android build profile.
  * @param options.launch - The resolved `app.launch`, or undefined when unset.
+ * @param options.localizations - `app.localizations`; unset removes what a previous pass
+ *   declared.
  * @returns The paths patched vs. left unchanged, merged over every patch.
  * @throws {Error} When the `gen/android` tree (or its `app/build.gradle.kts`) is missing, the
- *   debug keystore is missing in the debug profile or the launch image is missing or not an
- *   image (both before anything is written), or a patch meets a tree it cannot patch.
+ *   debug keystore is missing in the debug profile, the launch image is missing or not an
+ *   image, or localizations meet a locale config or attribute of the game's own (all before
+ *   anything is written), or a patch meets a tree it cannot patch.
  */
 async function patchAndroid(options: {
   projectDirectory: string;
@@ -143,6 +161,7 @@ async function patchAndroid(options: {
   backgroundColor: string | undefined;
   profile: AndroidProfile;
   launch: ResolvedLaunch | undefined;
+  localizations: readonly string[] | undefined;
 }): Promise<PatchResult> {
   const { projectDirectory, genDirectory, runner, profile } = options;
 
@@ -154,11 +173,12 @@ async function patchAndroid(options: {
     );
   }
 
-  // Check the debug keystore and the launch image before anything is written.
+  // Check the debug keystore, the launch image and the locale config before any write.
   const debugKeystore = profile.profile === "debug" ? profile.debugKeystore : undefined;
   if (debugKeystore !== undefined) assertDebugKeystore(debugKeystore);
-  const { launch } = options;
+  const { launch, localizations } = options;
   const launchImage = launch === undefined ? undefined : await readLaunchImage(launch.image);
+  await assertAndroidLocalizations(genDirectory, localizations);
 
   // Profile before signing, so the store profile cuts its Gradle block out byte for byte.
   const profileResult = await patchAndroidProfile({ projectDirectory, genDirectory, profile });
@@ -191,13 +211,19 @@ async function patchAndroid(options: {
     options.backgroundColor,
     launchImage
   );
+  const localizationResult = await patchAndroidLocalizations(
+    projectDirectory,
+    genDirectory,
+    localizations
+  );
   const androidResults = [
     profileResult,
     signingResult,
     manifestResult,
     systemBarsResult,
     windowResult,
-    launchResult
+    launchResult,
+    localizationResult
   ];
   if (!runner) return mergePatchResults(...androidResults);
 
@@ -214,13 +240,14 @@ async function patchAndroid(options: {
  * Android gets, in this order, its build-profile patches, its release signing block, the
  * main activity's manifest attributes, the system bar style in MainActivity.kt, the window
  * and icon-splash background in the app theme, the launch still (`app.launch`: a
- * translucent start, `MokuLaunch.kt` and two MainActivity.kt hooks), then the runner command. The profile
+ * translucent start, `MokuLaunch.kt` and two MainActivity.kt hooks), the locale config of
+ * `app.localizations`, then the runner command. The profile
  * patches run before signing so that the store profile cuts its Gradle block out byte for
  * byte, wherever the signing block sits. iOS gets the Xcode
  * entitlements-modification setting (without it the SECOND build of the same tree fails),
- * the deployment target and the privacy manifest (a kept tree never runs xcodegen again, so
- * both land in `project.yml` AND `project.pbxproj`), outside the debug profile the removal of
- * the debug keys a debug build merged into `Info.plist`, then the runner command. The runner
+ * the deployment target, the privacy manifest and the language folders (a kept tree never runs
+ * xcodegen again, so they land in `project.yml` AND `project.pbxproj`), outside the debug
+ * profile the removal of the debug keys a debug build merged into `Info.plist`, then the runner command. The runner
  * rewrite runs only when the caller supplies a `runner`. iOS takes no manifest entries and no
  * background colour: its orientation lock and signing travel through the generated
  * `Info.ios.plist` sidecar and tauri.conf.json, and its status bar adapts to the page on its
@@ -240,15 +267,17 @@ async function patchAndroid(options: {
  *   previous pass added (ignored on Android).
  * @param launch - The resolved `app.launch`; unset removes what a previous pass added
  *   (ignored on iOS).
+ * @param localizations - `app.localizations`; unset removes what a previous pass declared.
  * @returns The paths patched vs. left unchanged, one merged report over every patch.
  * @throws {Error} When the Android `gen/android` tree (or its `app/build.gradle.kts`) is
  *   missing, the debug keystore is missing in the debug profile (before anything is
  *   written), the launch image is missing or not a PNG or WebP (before anything is written),
  *   manifest entries meet a missing manifest or an unclear main activity, a
  *   background colour meets a tree without exactly one MainActivity.kt to style or without
- *   the app theme to set the window background in; or when the iOS privacy manifest source
- *   is missing (before anything is written), `project.yml` or `project.pbxproj` lacks a line
- *   a patch needs, or a debug key in `Info.plist` has no value.
+ *   the app theme to set the window background in, localizations meet a locale config or an
+ *   `android:localeConfig` of the game's own (before anything is written); or when the iOS
+ *   privacy manifest source is missing (before anything is written), `project.yml` or
+ *   `project.pbxproj` lacks a line a patch needs, or an `Info.plist` key has no value.
  */
 export async function patchMobile(
   projectDirectory: string,
@@ -258,7 +287,8 @@ export async function patchMobile(
   backgroundColor?: string,
   profile: AndroidProfile = STORE_PROFILE,
   privacyManifest?: string,
-  launch?: ResolvedLaunch
+  launch?: ResolvedLaunch,
+  localizations?: readonly string[]
 ): Promise<PatchResult> {
   const genDirectory = genDirectoryPath(projectDirectory, opts.target);
 
@@ -270,7 +300,8 @@ export async function patchMobile(
       runner: opts.runner,
       minimumVersion: signing.apple?.iosMinimumSystemVersion ?? DEFAULT_IOS_MINIMUM_SYSTEM_VERSION,
       privacyManifest,
-      profile: opts.profile ?? "store"
+      profile: opts.profile ?? "store",
+      localizations
     });
   }
 
@@ -283,6 +314,7 @@ export async function patchMobile(
     manifest,
     backgroundColor,
     profile,
-    launch
+    launch,
+    localizations
   });
 }

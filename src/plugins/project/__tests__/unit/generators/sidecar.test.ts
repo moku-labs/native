@@ -62,6 +62,23 @@ const sidecarWith = (
     profile: "store"
   })[0]?.content;
 
+/** The ios sidecar text of a game shipping `localizations`, with `infoPlist` of its own. */
+const localizedContent = (
+  localizations: readonly string[] | undefined,
+  infoPlist: NonNullable<NonNullable<Config["ios"]>["infoPlist"]> = {},
+  capabilities: ResolvedCapability[] = []
+) =>
+  generateSidecar({
+    global: {
+      ...baseGlobalConfig,
+      app: { ...baseGlobalConfig.app, ...(localizations ? { localizations } : {}) },
+      ios: { infoPlist }
+    },
+    target: "ios",
+    capabilities,
+    profile: "store"
+  })[0]?.content;
+
 /** App Transport Security as the debug profile writes it. */
 const LOCAL_NETWORKING = [
   "  <key>NSAppTransportSecurity</key>",
@@ -230,6 +247,44 @@ describe("generateSidecar", () => {
 
       expect(content?.match(/<key>UIRequiresFullScreen<\/key>/g)).toHaveLength(1);
       expect(content).toContain("  <key>UIRequiresFullScreen</key>\n  <true/>");
+    });
+  });
+
+  describe("app.localizations", () => {
+    it("declares the first tag as the development region and every tag as a localization (bug: iOS shows no per-app Language row)", () => {
+      expect(localizedContent(["en", "ru"])).toBe(
+        plistWith(
+          "  <key>CFBundleDevelopmentRegion</key>",
+          "  <string>en</string>",
+          "  <key>CFBundleLocalizations</key>",
+          "  <array>",
+          "    <string>en</string>",
+          "    <string>ru</string>",
+          "  </array>"
+        )
+      );
+    });
+
+    it("loses to ios.infoPlist on a shared key (bug: the app cannot override what the list declares)", () => {
+      const content = localizedContent(["en", "ru"], { CFBundleLocalizations: ["de"] });
+
+      expect(content?.match(/<key>CFBundleLocalizations<\/key>/g)).toHaveLength(1);
+      expect(content).toContain(
+        "  <key>CFBundleLocalizations</key>\n  <array>\n    <string>de</string>\n  </array>"
+      );
+    });
+
+    it("beats a capability on a shared key (bug: a capability silently replaces the app's languages)", () => {
+      const content = localizedContent(["ru"], {}, [
+        capabilityCarrying([{ key: "CFBundleDevelopmentRegion", value: "fr" }])
+      ]);
+
+      expect(content).toContain("  <key>CFBundleDevelopmentRegion</key>\n  <string>ru</string>");
+      expect(content).not.toContain("fr");
+    });
+
+    it("adds neither key when unset (bug: a game without the option gets a region it never asked for)", () => {
+      expect(localizedContent(undefined)).toBe(plistWith());
     });
   });
 
