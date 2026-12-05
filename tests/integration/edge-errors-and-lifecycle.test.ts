@@ -88,7 +88,7 @@ describe("S17 — invalid config fails loudly at createApp", () => {
       })
     ).toThrow(
       '[native] Unknown capability "bluetooth" in config.system.\n' +
-        "  Known capabilities: store, notification, clipboard-manager, tray, deep-link, back, haptics, shell, purchases."
+        "  Known capabilities: store, notification, clipboard-manager, tray, deep-link, back, haptics, opener, shell, purchases."
     );
   });
 
@@ -354,12 +354,12 @@ describe("S19 — lifecycle edges", () => {
     );
 
     // The composed surface stays functional after stop — no held resources.
-    expect(firstApp.app.project.getRegistryRows()).toHaveLength(9);
+    expect(firstApp.app.project.getRegistryRows()).toHaveLength(10);
 
     // A SECOND fresh app cycles just as cleanly — nothing leaked across app lifecycles.
     const secondApp = await makeApp();
     await expect(secondApp.app.start()).resolves.toBeUndefined();
     await expect(secondApp.app.stop()).resolves.toBeUndefined();
-    expect(secondApp.app.project.getRegistryRows()).toHaveLength(9);
+    expect(secondApp.app.project.getRegistryRows()).toHaveLength(10);
   });
 });

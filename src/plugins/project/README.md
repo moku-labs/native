@@ -9,7 +9,7 @@ icon, and `clean`. It never spawns subprocesses — running `tauri` verbs is the
 plugin's job; `build` orchestrates the two.
 
 Mobile permission codegen is conf-only (D-012): store, notification, clipboard-manager,
-deep-link (custom-scheme-only, D-011), back and haptics need no XML patch (the haptics
+deep-link (custom-scheme-only, D-011), back, haptics and opener need no XML patch (the haptics
 plugin merges `VIBRATE` itself), and tray is desktop-only (filtered from every mobile
 target-set). The XML this plugin does write is presentation: the orientation lock, as
 `Info.ios.plist` keys and an `android:screenOrientation` attribute on the main activity.
@@ -982,7 +982,7 @@ generated file: a quote in the wrong place rewrites the file around it. Failing 
 `createApp` is also what makes the `projectDir` rule useful — the misconfiguration is
 reported before anything is generated, not at clean time.
 
-### Capability registry (9 rows)
+### Capability registry (10 rows)
 
 | Capability | Platforms | Backed by | Permissions | Confidence |
 |---|---|---|---|---|
@@ -993,6 +993,7 @@ reported before anything is generated, not at clean time.
 | `deep-link` | all 5 (custom-scheme-only, D-011) | crate + npm package + Rust init | `deep-link:default` | high |
 | `back` | android only | **core permissions only** — no crate, no npm package, no Rust init | `core:app:allow-exit` | high |
 | `haptics` | mobile only (ios/android) | crate + npm package + Rust init | `haptics:allow-impact-feedback`, `haptics:allow-notification-feedback`, `haptics:allow-selection-feedback`, `haptics:allow-vibrate` | high |
+| `opener` | all 5 | crate + npm package + Rust init | `opener:allow-open-url`, `opener:allow-default-urls` | high |
 | `shell` | android only (iOS deferred, D6) | **generated local crate** `tauri-plugin-moku-shell` (`localCrate`, linked by path) + Rust init, no npm package | `moku-shell:default` | medium |
 | `purchases` | android only (iOS later) | **generated local crate** `tauri-plugin-moku-purchases` (`localCrate`, Play Billing 8) + Rust init, no npm package | `moku-purchases:default` | medium |
 
@@ -1021,6 +1022,11 @@ the game's `@tauri-apps/api`.
 
 `haptics` names its four commands because the plugin ships no default permission set. It
 needs no manifest entry: the plugin merges `android.permission.VIBRATE` itself.
+
+`opener` grants `open_url` plus the plugin's default url scope (`mailto:`, `tel:`,
+`http(s)://`) and not `reveal-item-in-dir`. It needs no manifest or Info.plist entry: Android
+`startActivity(ACTION_VIEW)` needs no `<queries>`, and iOS `UIApplication.open` needs no
+`LSApplicationQueriesSchemes` (no `canOpenURL`).
 
 `shell` is composed like every capability, by naming it in `config.system`
 (`system: [{ name: "shell" }]`); `capabilities.shell` is its empty parameter object and

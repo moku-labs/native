@@ -921,7 +921,7 @@ describe("complex tier: project plugin (integration)", () => {
 
     it("exposes registryRows and requiredFiles for doctor", () => {
       const app = createTestApp();
-      expect(app.project.getRegistryRows()).toHaveLength(9);
+      expect(app.project.getRegistryRows()).toHaveLength(10);
       expect(app.project.getRequiredFiles({ target: "android" }).length).toBeGreaterThan(0);
     });
   });

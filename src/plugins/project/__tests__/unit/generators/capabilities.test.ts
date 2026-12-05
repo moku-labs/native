@@ -127,6 +127,20 @@ describe("generateCapabilities", () => {
     ]);
   });
 
+  it.each([
+    "macos",
+    "ios",
+    "android"
+  ] as const)("grants opener's open_url and default url scope on %s (bug: openUrl refused by the ACL)", target => {
+    const [artifact] = generateCapabilities(generatorInputComposing(target, [resolve("opener")]));
+
+    expect(JSON.parse(artifact?.content ?? "{}").permissions).toEqual([
+      "core:default",
+      "opener:allow-open-url",
+      "opener:allow-default-urls"
+    ]);
+  });
+
   it("grants haptics' four commands but no exit on ios — back is Android-only", () => {
     expect(backAndHapticsPermissionsFor("ios")).toEqual(["core:default", ...HAPTICS_PERMISSIONS]);
   });

@@ -130,6 +130,14 @@ describe("generateRust", () => {
     );
   });
 
+  it("lib.rs carries the opener init line on every target it ships on", () => {
+    for (const target of ["macos", "ios", "android"] as const) {
+      expect(libFor(target, [resolve("opener")])).toContain(
+        "    .plugin(tauri_plugin_opener::init())\n"
+      );
+    }
+  });
+
   it("lib.rs registers both generated crates when purchases is composed (bug: the purchases commands answer 'plugin not found')", () => {
     const lib = libFor("android", [resolve("purchases"), resolve("shell")]);
 

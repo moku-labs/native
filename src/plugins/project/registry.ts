@@ -1,13 +1,14 @@
 /**
- * @file project plugin — capability registry (9 rows), typed resolve/isKnownCapability, and
+ * @file project plugin — capability registry (10 rows), typed resolve/isKnownCapability, and
  * the one pass that composes the configured capabilities for a target and profile.
  */
 import type { BuildProfile, CapabilityConfigMap, Config, Target } from "../../config";
 import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types";
 
 /**
- * The nine capability registry rows (the first five spike (a), Tauri 2.9.x
- * source-verified 2026-07-03; `back` and `haptics` against Tauri 2.12.1). Five rows are
+ * The ten capability registry rows (the first five spike (a), Tauri 2.9.x
+ * source-verified 2026-07-03; `back` and `haptics` against Tauri 2.12.1; `opener` against
+ * plugins-workspace v2, 2026-12-05). Six rows are
  * backed by a real official Tauri plugin (crate + npm package + Rust init). `tray` is a
  * core Tauri CARGO FEATURE — it carries no crate, no npm package and no Rust init, only
  * `cargoFeatures: ["tray-icon"]`, and its `confidence: "low"` flags that divergence.
@@ -118,6 +119,21 @@ const REGISTRY: readonly RegistryRow[] = [
       "haptics:allow-vibrate"
     ],
     platforms: ["ios", "android"],
+    confidence: "high"
+  },
+  {
+    name: "opener",
+    npmPackage: "@tauri-apps/plugin-opener",
+    crate: "tauri-plugin-opener",
+    crateRange: "^2",
+    npmRange: "^2",
+    rustInit: "tauri_plugin_opener::init()",
+    cargoFeatures: [],
+    // open_url plus the default url scope (mailto:, tel:, http(s)://); not reveal-item-in-dir.
+    // No manifest or Info.plist entry: Android startActivity(ACTION_VIEW) needs no <queries>,
+    // iOS UIApplication.open needs no LSApplicationQueriesSchemes (no canOpenURL).
+    permissions: ["opener:allow-open-url", "opener:allow-default-urls"],
+    platforms: ["macos", "windows", "linux", "ios", "android"],
     confidence: "high"
   },
   {
@@ -315,7 +331,7 @@ export function resolveConfiguredCapabilities(
  * @example
  * ```ts
  * registryRows().map(row => row.name);
- * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell", "purchases"]
+ * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "opener", "shell", "purchases"]
  * ```
  */
 export function registryRows(): ReadonlyArray<RegistryRow> {

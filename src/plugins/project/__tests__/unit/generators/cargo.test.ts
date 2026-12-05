@@ -102,6 +102,10 @@ describe("generateCargo", () => {
     expect(cargoFor("ios", [resolve("haptics")])).toContain('tauri-plugin-haptics = "^2"');
   });
 
+  it("pins the opener crate on its 2.x line", () => {
+    expect(cargoFor("android", [resolve("opener")])).toContain('tauri-plugin-opener = "^2"');
+  });
+
   it("adds no dependency line for back (core permissions only)", () => {
     expect(dependenciesTable(cargoFor("android", [resolve("back")]))).toBe(
       [

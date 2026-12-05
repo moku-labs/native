@@ -126,6 +126,7 @@ export type CapabilityConfigMap = {
   "deep-link": { mode: "scheme"; scheme: string };
   back: Record<string, never>;
   haptics: Record<string, never>;
+  opener: Record<string, never>;
   /**
    * The page bridge `globalThis.__MOKU_NATIVE__` (Android): display rate, thermal state,
    * safe-area insets, device info. Composed like every capability, by naming it in

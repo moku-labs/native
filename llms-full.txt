@@ -102,6 +102,7 @@ export type CapabilityConfigMap = {
   "deep-link": { mode: "scheme"; scheme: string };
   back: Record<string, never>;
   haptics: Record<string, never>;
+  opener: Record<string, never>;
   /**
    * The page bridge `globalThis.__MOKU_NATIVE__` (Android): display rate, thermal state,
    * safe-area insets, device info. Composed like every capability, by naming it in
@@ -335,7 +336,7 @@ GLOBAL Config (D-005 — the substantive surface; every plugin reads it via ctx.
 | web.dist | string | "dist" | Web build output; resolved from web.cwd and rebased onto src-tauri as build.frontendDist (POSIX separators). Required non-empty. |
 | web.cwd | string? | (absent => the process cwd) | Root of the web package (monorepo layouts). Both before-commands carry it explicitly, frontendDist resolves from it, and doctor's web-script/versions checks read package.json from it. |
 | system | ReadonlyArray<{ name: string }> | [] | The composed system plugins — the shared cross-team contract. Unknown names throw at composition time. |
-| capabilities | Partial<CapabilityConfigMap> | {} | Per-capability packaging parameters, keyed store / notification / clipboard-manager / tray / deep-link / back / haptics / shell. `shell: {}` composes nothing on its own — name it in `system`. "deep-link" in `system` REQUIRES capabilities["deep-link"] = { mode: "scheme", scheme } with a non-empty scheme. |
+| capabilities | Partial<CapabilityConfigMap> | {} | Per-capability packaging parameters, keyed store / notification / clipboard-manager / tray / deep-link / back / haptics / opener / shell. `shell: {}` composes nothing on its own — name it in `system`. "deep-link" in `system` REQUIRES capabilities["deep-link"] = { mode: "scheme", scheme } with a non-empty scheme. |
 | targets | readonly Target[] | hostTargets(process.platform) | Targets this app ships; the default scope for build.runAll and doctor.run. ONE desktop target per host; ios/android are opt-in. |
 | projectDir | string | ".moku/tauri" | Generated Tauri project root (contains src-tauri/). GITIGNORED build output, fully regenerable, never committed. |
 | outDir | string | "dist-native" | Installer delivery root; collect copies artifacts to outDir/<target>/ (outDir/<target>-debug/ for a debug build). |
@@ -945,6 +946,7 @@ Capability registry rows (registry.ts):
 | deep-link | crate + @tauri-apps/plugin-deep-link + rust init | all five (custom-scheme-only, D-011) | deep-link:default | high |
 | back | CORE PERMISSIONS only — no crate, no npm package, no rust init (onBackButtonPress + exit ship in @tauri-apps/api/app) | android | core:app:allow-exit (NOT in core:app:default; exists since tauri 2.12.0) | high |
 | haptics | tauri-plugin-haptics ^2 + @tauri-apps/plugin-haptics ^2 + tauri_plugin_haptics::init() | ios, android | haptics:allow-impact-feedback, haptics:allow-notification-feedback, haptics:allow-selection-feedback, haptics:allow-vibrate (the plugin ships no default set; it merges android.permission.VIBRATE itself) | high |
+| opener | tauri-plugin-opener ^2 + @tauri-apps/plugin-opener ^2 + tauri_plugin_opener::init() | all five | opener:allow-open-url, opener:allow-default-urls (open_url plus the default url scope: mailto:, tel:, http(s)://; not reveal-item-in-dir; no manifest or Info.plist entry) | high |
 | shell | GENERATED LOCAL CRATE: localCrate { name: "tauri-plugin-moku-shell", directory: "plugins/moku-shell" } linked by path + tauri_plugin_moku_shell::init(); no npm package, no crateRange | android (iOS deferred, Decision D6) | moku-shell:default | medium |
 
 tray lists five permissions on purpose. @moku-labs/system defaults the tray icon to
