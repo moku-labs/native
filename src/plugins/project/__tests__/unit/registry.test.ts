@@ -16,9 +16,9 @@ import { baseGlobalConfig } from "./generators/fixtures";
 // ---------------------------------------------------------------------------
 
 describe("registryRows", () => {
-  it("has exactly 8 rows, one per CapabilityConfigMap key", () => {
+  it("has exactly 9 rows, one per CapabilityConfigMap key", () => {
     const rows = registryRows();
-    expect(rows).toHaveLength(8);
+    expect(rows).toHaveLength(9);
     expect(rows.map(row => row.name).toSorted()).toEqual(
       [
         "back",
@@ -26,6 +26,7 @@ describe("registryRows", () => {
         "deep-link",
         "haptics",
         "notification",
+        "purchases",
         "shell",
         "store",
         "tray"
@@ -58,8 +59,8 @@ describe("registryRows", () => {
 
   it("every plugin-backed row carries no cargo feature", () => {
     for (const row of registryRows()) {
-      // tray is a cargo feature, back core permissions, shell a generated local crate.
-      if (row.name === "tray" || row.name === "back" || row.name === "shell") continue;
+      // tray is a cargo feature, back core permissions, shell and purchases generated local crates.
+      if (["tray", "back", "shell", "purchases"].includes(row.name)) continue;
       expect(row.cargoFeatures).toEqual([]);
       expect(row.crate).toBeDefined();
       expect(row.npmPackage).toBeDefined();
@@ -74,9 +75,9 @@ describe("registryRows", () => {
     expect(registryRows().find(row => row.name === "store")?.confidence).toBe("high");
   });
 
-  it("every row but tray, back, haptics and shell ships on all 5 targets", () => {
+  it("every row but tray, back, haptics, shell and purchases ships on all 5 targets", () => {
     for (const row of registryRows()) {
-      if (["tray", "back", "haptics", "shell"].includes(row.name)) continue;
+      if (["tray", "back", "haptics", "shell", "purchases"].includes(row.name)) continue;
       expect(row.platforms).toHaveLength(5);
     }
   });
@@ -108,6 +109,18 @@ describe("registryRows", () => {
       ],
       platforms: ["ios", "android"],
       confidence: "high"
+    });
+  });
+
+  it("purchases is an Android-only generated crate granting moku-purchases:default (bug: an iOS build tries to link a crate with no iOS side)", () => {
+    expect(registryRows().find(row => row.name === "purchases")).toEqual({
+      name: "purchases",
+      localCrate: { name: "tauri-plugin-moku-purchases", directory: "plugins/moku-purchases" },
+      rustInit: "tauri_plugin_moku_purchases::init()",
+      cargoFeatures: [],
+      permissions: ["moku-purchases:default"],
+      platforms: ["android"],
+      confidence: "medium"
     });
   });
 });
@@ -149,7 +162,8 @@ describe("unknownCapabilityError", () => {
       "deep-link",
       "back",
       "haptics",
-      "shell"
+      "shell",
+      "purchases"
     ]) {
       expect(error.message).toContain(name);
     }
@@ -287,5 +301,29 @@ describe("resolveConfiguredCapabilities", () => {
 
   it("the dev profile composes no shell by itself (bug: the debug console bridge in a tester's build)", () => {
     expect(names(composing([{ name: "store" }]), "android", "dev")).toEqual(["store"]);
+  });
+
+  it("purchases on android composes shell in the store profile too (bug: a release build has the purchases commands but no page contract, the engine answers null and the shop is dead)", () => {
+    expect(names(composing([{ name: "purchases" }]), "android")).toEqual(["purchases", "shell"]);
+    expect(names(composing([{ name: "purchases" }]), "android", "dev")).toEqual([
+      "purchases",
+      "shell"
+    ]);
+  });
+
+  it("a config naming both shell and purchases composes one shell (bug: lib.rs registers the shell plugin twice)", () => {
+    expect(names(composing([{ name: "shell" }, { name: "purchases" }]), "android")).toEqual([
+      "shell",
+      "purchases"
+    ]);
+    expect(names(composing([{ name: "purchases" }]), "android", "debug")).toEqual([
+      "purchases",
+      "shell"
+    ]);
+  });
+
+  it("purchases on ios composes neither purchases nor an added shell (bug: an iOS build links an Android-only crate)", () => {
+    expect(names(composing([{ name: "purchases" }]), "ios")).toEqual([]);
+    expect(names(composing([{ name: "purchases" }]), "ios", "debug")).toEqual([]);
   });
 });

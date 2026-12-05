@@ -137,6 +137,19 @@ export type CapabilityConfigMap = {
    * ```
    */
   shell: Record<string, never>;
+  /**
+   * In-app purchases through Google Play Billing 8 (Android only for now; an iOS build skips
+   * it): a generated `tauri-plugin-moku-purchases` crate, and the `purchases` member of
+   * `globalThis.__MOKU_NATIVE__`. Composing it on android composes `shell` too, because the
+   * page contract lives in the shell's page script. Switched on by naming it in
+   * `config.system`; this entry only carries its (empty) parameters.
+   *
+   * @example
+   * ```ts
+   * createApp({ config: { system: [{ name: "purchases" }], capabilities: { purchases: {} } } });
+   * ```
+   */
+  purchases: Record<string, never>;
 };
 
 /**

@@ -115,6 +115,18 @@ describe("generateCapabilities", () => {
     ]);
   });
 
+  it("grants moku-purchases:default with purchases on android (bug: every purchases command refused by the ACL)", () => {
+    const [artifact] = generateCapabilities(
+      generatorInputComposing("android", [resolve("purchases"), resolve("shell")])
+    );
+
+    expect(JSON.parse(artifact?.content ?? "{}").permissions).toEqual([
+      "core:default",
+      "moku-purchases:default",
+      "moku-shell:default"
+    ]);
+  });
+
   it("grants haptics' four commands but no exit on ios — back is Android-only", () => {
     expect(backAndHapticsPermissionsFor("ios")).toEqual(["core:default", ...HAPTICS_PERMISSIONS]);
   });

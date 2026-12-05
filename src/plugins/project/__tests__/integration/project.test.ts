@@ -533,6 +533,25 @@ describe("complex tier: project plugin (integration)", () => {
       );
     });
 
+    it("generate android with purchases writes both crates and a page that carries the purchases member (bug: api.ts never generates the purchases crate, cargo fails on a missing path)", async () => {
+      const app = createAndroidApp([{ name: "purchases" }]);
+
+      await app.project.generate({ target: "android" });
+
+      const plugins = path.join(projectDir, "plugins");
+      for (const file of [
+        "moku-purchases/Cargo.toml",
+        "moku-purchases/src/lib.rs",
+        "moku-purchases/android/src/main/java/app/moku/purchases/MokuPurchasesPlugin.kt",
+        "moku-shell/Cargo.toml"
+      ]) {
+        expect(existsSync(path.join(plugins, file)), file).toBe(true);
+      }
+      expect(await readFile(path.join(plugins, "moku-shell", "src", "page.js"), "utf8")).toContain(
+        "var PURCHASES = true;"
+      );
+    });
+
     it("without shell and with profile omitted the output is byte-identical to before the change, no plugins/ dir", async () => {
       const app = createAndroidApp([{ name: "store" }, { name: "back" }, { name: "haptics" }]);
 
@@ -890,7 +909,7 @@ describe("complex tier: project plugin (integration)", () => {
 
     it("exposes registryRows and requiredFiles for doctor", () => {
       const app = createTestApp();
-      expect(app.project.getRegistryRows()).toHaveLength(8);
+      expect(app.project.getRegistryRows()).toHaveLength(9);
       expect(app.project.getRequiredFiles({ target: "android" }).length).toBeGreaterThan(0);
     });
   });

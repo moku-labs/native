@@ -1,6 +1,6 @@
 # project
 
-> Complex plugin — capability registry + `.moku/tauri` generators (the shell plugin crate among them) + write-if-changed writer + mobile init-once-then-patch with build profiles + clean.
+> Complex plugin — capability registry + `.moku/tauri` generators (the shell and purchases plugin crates among them) + write-if-changed writer + mobile init-once-then-patch with build profiles + clean.
 
 Owns everything about the generated Tauri project as *files*: the capability registry
 (name → packaging metadata), all generators for `.moku/tauri/`, the write-if-changed
@@ -25,7 +25,8 @@ pass keeps a kept iOS tree on them.
 Two additions reach past packaging. The `shell` capability generates a small Tauri plugin
 crate, `tauri-plugin-moku-shell`, that installs the page contract
 [`globalThis.__MOKU_NATIVE__` v1](#page-contract-v1) (display rate, thermal state, safe-area
-insets, device info). And the [build profiles](#build-profiles) shape the test builds: `debug`
+insets, device info); the `purchases` capability adds a second crate,
+`tauri-plugin-moku-purchases` (Play Billing 8, Android), behind its `purchases` member. And the [build profiles](#build-profiles) shape the test builds: `debug`
 patches the Android tree for an on-device build that installs next to the store app, and opens
 an iOS build to the editor and Safari Web Inspector; `dev` is the store build a tester installs.
 
@@ -72,7 +73,8 @@ namespaced API slice does.
 | `mobile/signing.ts` | the Android release-signing block in `app/build.gradle.kts` (the debug keystore in the debug profile) |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
-| `mobile/shell-link.ts` | the check that the shell plugin is linked into `gen/android` |
+| `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
+| `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases) is linked into `gen/android` |
 | `mobile/system-bars.ts` | the Android status bar icon style in `app/src/main/java/**/MainActivity.kt`, from `app.backgroundColor` |
 | `mobile/window-background.ts` | the Android window and icon-splash background in `res/values*/themes.xml` and `res/values/moku_window_background.xml`, from `app.backgroundColor` |
 | `mobile/launch-still.ts` | the Android launch still from `app.launch`: the drawable, the translucent-start bools and theme item, the `MainActivity.kt` hooks, the placement maths and the image check |
@@ -96,6 +98,7 @@ namespaced API slice does.
 | `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
 | `placeholder-icon.png` | `icon.ts` | embedded 1024x1024 PNG, written only when `app.icon` is unset |
 | `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`) |
+| `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed (android): the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and its Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
 
 Without the shell, nothing is written under `plugins/`, and the profiles differ by one key:
 the store profile sets `build.removeUnusedCommands: true` in `tauri.conf.json`, so Tauri strips
@@ -105,6 +108,12 @@ build adds what [Build profiles](#build-profiles) lists. With the shell, `Cargo.
 `.plugin(tauri_plugin_moku_shell::init())`, and the capability file gains `moku-shell:default`.
 `build.rs` and `default.toml` are generated from one list of six commands (`set_frame_rate`,
 `thermal`, `insets`, `log`, `share`, `info`), so a granted command always exists.
+
+With `purchases`, `Cargo.toml` gains `tauri-plugin-moku-purchases = { path = "../plugins/moku-purchases" }`,
+`lib.rs` gains `.plugin(tauri_plugin_moku_purchases::init())`, the capability file gains
+`moku-purchases:default`, and the shell crate comes too (see the registry below). Its
+`build.rs`, `default.toml` and handler come from one list of four commands (`products`, `buy`,
+`records`, `finish`); `lib.rs` forwards the page's `transactionId` to Kotlin under that same key.
 
 Every generated `Cargo.toml`, on every target and in every profile, carries a release profile
 that trades compile time for a smaller library:
@@ -168,7 +177,8 @@ app.project.getDebugKeystore();
   `projectDir` via write-if-changed. Desktop targets get the whole tree; mobile targets
   get the shared tree + conf (the `gen/` tree itself is created by `tauri android/ios
   init`, never by this plugin). When `shell` is composed, the shell crate too, with the
-  profile baked into its page script. `profile` defaults to `"store"`.
+  profile baked into its page script; when `purchases` is composed, the purchases crate after
+  it. `profile` defaults to `"store"`.
 - `getCompleteness({ target })` — mobile `gen/<platform>` required-file-set gate. Desktop
   targets are `"not-applicable"`.
 - `setAsideStaleTree({ target })` — when `gen/android` was initialised for another
@@ -186,8 +196,8 @@ app.project.getDebugKeystore();
   empty result.
 - `detectPageAgent()` — scans the built page for the editor agent, see
   [The page agent](#the-page-agent).
-- `checkShellLinked({ target, profile? })` — fails when the shell is composed but not linked
-  into `gen/android`, see [Build profiles](#build-profiles).
+- `checkShellLinked({ target, profile? })` — fails when a composed generated crate (the shell,
+  purchases) is not linked into `gen/android`, see [Build profiles](#build-profiles).
 - `ensureIconSource()` — returns `path.resolve(app.icon)` when configured, throwing a
   `[native]` error when that file is missing. When unset it writes the embedded
   placeholder PNG to `<projectDir>/placeholder-icon.png` and returns that path, so a
@@ -605,14 +615,18 @@ Back in store or dev, the sidecar has neither key, but `tauri ios build` has mer
 the kept tree, so the patch pass takes them out: see [The iOS Info.plist](#the-ios-infoplist).
 
 **The link check.** The Tauri CLI writes `gen/android/tauri.settings.gradle` from every
-plugin's Android library. A tree initialised before the shell was added may not name it, and
-then every `__MOKU_NATIVE__` call fails at runtime with no build error. `checkShellLinked`
-therefore runs after the compile, whenever the shell is composed for the target and profile:
+plugin's Android library. A tree initialised before a generated crate was added may not name
+it, and then every call into it fails at runtime with no build error. `checkShellLinked`
+therefore runs after the compile and checks the directory name of every composed row with a
+local crate (`moku-shell`, `moku-purchases`):
 
 ```
 [native] the shell plugin is not linked into gen/android (tree initialised before the shell was added).
   Run clean for android and build again.
 ```
+
+For another crate it is the same sentence under the crate's directory name
+(`the moku-purchases plugin is not linked …`).
 
 Whether `tauri android build` regenerates that file, or only `tauri android init` does, is
 still unverified (research Q1); the first real build of an existing tree answers it.
@@ -646,6 +660,19 @@ type MokuNative = {
   };
   insets: { readonly current: { top: number; right: number; bottom: number; left: number } }; // CSS px
   share?(file: { name: string; mime: string; bytes: Uint8Array }): Promise<{ shared: boolean }>; // debug only
+  purchases?: {
+    // only when `purchases` is composed; frozen
+    products(ids: string[]): Promise<{ id: string; displayPrice: string | null }[]>;
+    buy(store: string, kind: "consumable" | "once"): Promise<"purchased" | "pending" | "cancelled" | "failed">;
+    records(): Promise<{
+      store: string;
+      state: "purchased" | "pending";
+      transactionId: string; // the Play purchase token
+      since: number; // purchaseTime, ms since epoch
+      source: "store";
+    }[]>;
+    finish(transactionId: string, kind: "consumable" | "once"): Promise<void>;
+  };
 };
 ```
 
@@ -659,6 +686,17 @@ type MokuNative = {
   shell writes them to `cacheDir/moku-share/<name>` and opens the share sheet.
 - In the debug profile, `console.log|info|warn|error|debug` still run and also reach logcat
   under the tag `moku-page` (arguments stringified, objects as JSON, at most 4000 characters).
+- `purchases` exists only when the `purchases` capability is composed (the generator bakes
+  `PURCHASES = true` into the page script); without it there is no member and
+  `@moku-labs/game` answers `null`. Each call goes to `plugin:moku-purchases|<command>` and
+  unwraps the crate's answer (`.items`, `.answer`, `.records`; `finish` resolves `undefined`).
+  On Play Billing 8: `buy` answers from the purchases listener (`PURCHASED` → `purchased`,
+  `PENDING` → `pending`, `USER_CANCELED` → `cancelled`, `ITEM_ALREADY_OWNED` → the owned
+  purchase's state, anything else → `failed`); only one buy is open at a time, a second one
+  answers `failed`. `records` lists the owned `PURCHASED` and `PENDING` purchases (a consumed
+  one is not listed by Play). `finish` consumes a `consumable` and acknowledges a `once`
+  product; `ITEM_NOT_OWNED` counts as finished. Pending purchases are accepted
+  (`enableOneTimeProducts`). No receipt verification.
 
 **Events and CSS.** The shell pushes through `globalThis.__MOKU_NATIVE_PUSH__`:
 
@@ -666,6 +704,7 @@ type MokuNative = {
 |---|---|
 | `insets` (status bars and cutout for top/left/right, navigation bars and cutout for bottom, in dp) | `--moku-device-safe-top`, `--moku-device-safe-right`, `--moku-device-safe-bottom`, `--moku-device-safe-left` (`<n>px`) on `document.documentElement.style`, `insets.current` updated, then `moku-native:insets` dispatched on `window` with the insets as `detail` |
 | `thermal` (every thermal status change, API 29+) | `moku-native:thermal` dispatched on `window`, `detail` = the full thermal reading |
+| `purchase` (a purchase seen as `PURCHASED`: by the listener, an already-owned buy, or the `onResume` query; once per token per process) | `moku-native:purchase` dispatched on `window`, `detail` = `{ store, transactionId }` |
 
 The script also asks for the last insets once at start, so a push that came before it is not
 lost. Pages read them as
@@ -925,7 +964,7 @@ generated file: a quote in the wrong place rewrites the file around it. Failing 
 `createApp` is also what makes the `projectDir` rule useful — the misconfiguration is
 reported before anything is generated, not at clean time.
 
-### Capability registry (8 rows)
+### Capability registry (9 rows)
 
 | Capability | Platforms | Backed by | Permissions | Confidence |
 |---|---|---|---|---|
@@ -937,6 +976,7 @@ reported before anything is generated, not at clean time.
 | `back` | android only | **core permissions only** — no crate, no npm package, no Rust init | `core:app:allow-exit` | high |
 | `haptics` | mobile only (ios/android) | crate + npm package + Rust init | `haptics:allow-impact-feedback`, `haptics:allow-notification-feedback`, `haptics:allow-selection-feedback`, `haptics:allow-vibrate` | high |
 | `shell` | android only (iOS deferred, D6) | **generated local crate** `tauri-plugin-moku-shell` (`localCrate`, linked by path) + Rust init, no npm package | `moku-shell:default` | medium |
+| `purchases` | android only (iOS later) | **generated local crate** `tauri-plugin-moku-purchases` (`localCrate`, Play Billing 8) + Rust init, no npm package | `moku-purchases:default` | medium |
 
 `tray` names five permissions because a tray is not just the tray: the icon goes through
 `Image`, the menu through `Menu`, and `@moku-labs/system` defaults the icon to
@@ -970,6 +1010,13 @@ composes nothing on its own. The one exception is the debug profile, which compo
 on android even unnamed (console forwarding and WebView debugging live there). A row carries
 `crate` + `crateRange` or `localCrate`, never both. On iOS the row is filtered out like any
 platform-limited row: the page has no `__MOKU_NATIVE__` there.
+
+`purchases` adds in-app purchases on Android: the dependency
+`com.android.billingclient:billing-ktx:8.0.0` (pinned exactly; Play accepts Billing 8 for
+updates until 2027-08-31), and the `com.android.vending.BILLING` permission, which the billing
+AAR merges into the manifest by itself. Its page side is `__MOKU_NATIVE__.purchases` in the
+shell's page script, so composing `purchases` on android composes the shell too, in every
+profile, and a config that names both gets one shell. On iOS both rows are filtered out.
 
 `tray` and `back` are the reason every plugin-shaped field on `RegistryRow` is optional while
 `cargoFeatures` is required: one is a core Tauri feature flag, the other core permissions
