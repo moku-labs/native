@@ -157,6 +157,7 @@ export function applyPbxprojLocalizations(
   existing: string,
   localizations: readonly string[]
 ): string {
+  // Drop every earlier localization line; an empty list needs nothing more.
   const lines = splitLines(existing).filter(line => !line.body.includes(ID_PREFIX));
   if (localizations.length === 0) return joinLines(lines);
 
@@ -174,6 +175,8 @@ export function applyPbxprojLocalizations(
       entries.map(entry => entry.resource)
     ]
   ]);
+
+  // Splice the new lines in.
   return joinLines(
     lines.flatMap((line, index) => [
       ...(inserted.get(index) ?? []).map(body => ({ body, ending: line.ending })),
@@ -346,9 +349,11 @@ async function leftStringsFiles(
   genDirectory: string,
   localizations: readonly string[]
 ): Promise<string[]> {
+  // A tree without the root folder never had a language.
   const root = iosLocalizationsDirectory(genDirectory);
   if (!existsSync(root)) return [];
 
+  // Collect our own files in the folders of tags that left.
   const kept = new Set(localizations.map(tag => `${tag}${LPROJ_SUFFIX}`));
   const left: string[] = [];
   for (const folder of await readdir(root)) {
@@ -407,14 +412,18 @@ async function undeclareIos(
   genDirectory: string,
   projects: readonly Rewrite[]
 ): Promise<PatchResult> {
+  // Find what was declared; a tree that never declared is left alone.
   const files = await leftStringsFiles(genDirectory, []);
   const named = projects.some(project => project.content !== project.existing);
   if (!named && files.length === 0) return { patched: [], unchanged: [] };
 
+  // Restore Info.plist first, then drop the project entries and the files.
   const infoPlists = await transformFiles(await iosInfoPlistFiles(genDirectory), restoreInfoPlist);
   const restored = await writeRewrites(projectDirectory, infoPlists);
   const dropped = await writeRewrites(projectDirectory, projects);
   await removeStringsFiles(genDirectory, files);
+
+  // Report both passes, with each removed file as patched.
   return {
     patched: [...restored.patched, ...dropped.patched, ...files],
     unchanged: [...restored.unchanged, ...dropped.unchanged]
@@ -541,6 +550,7 @@ function withLocaleConfig(
 async function planAndroidManifest(
   genDirectory: string
 ): Promise<{ file: string; content: string }> {
+  // A locale config without the marker is the game's own.
   const configPath = androidLocalesConfigPath(genDirectory);
   const config = await readIfPresent(configPath);
   if (config !== undefined && !config.includes(LOCALES_MARKER)) {
@@ -549,6 +559,7 @@ async function planAndroidManifest(
     );
   }
 
+  // There has to be a manifest to patch.
   const manifestPath = androidManifestPath(genDirectory);
   const manifest = await readIfPresent(manifestPath);
   if (manifest === undefined) {
@@ -556,6 +567,8 @@ async function planAndroidManifest(
       `[native] AndroidManifest.xml not found at ${manifestPath}.\n  Re-run the mobile init pass (tauri android init) before patching the manifest.`
     );
   }
+
+  // An attribute naming another resource is the game's own too.
   const value = applicationAttribute(manifest, LOCALE_CONFIG_ATTRIBUTE);
   if (value !== undefined && value !== LOCALE_CONFIG_RESOURCE) {
     throw new Error(
@@ -563,6 +576,7 @@ async function planAndroidManifest(
     );
   }
 
+  // Point <application> at the locale config.
   return {
     file: manifestPath,
     content: withLocaleConfig(manifest, LOCALE_CONFIG_RESOURCE, manifestPath)
@@ -603,10 +617,12 @@ async function undeclareAndroid(
   projectDirectory: string,
   genDirectory: string
 ): Promise<PatchResult> {
+  // Only a config carrying the marker shows that native declared languages.
   const configPath = androidLocalesConfigPath(genDirectory);
   const config = await readIfPresent(configPath);
   if (!config?.includes(LOCALES_MARKER)) return { patched: [], unchanged: [] };
 
+  // Remove the attribute while it still names our resource.
   const manifestPath = androidManifestPath(genDirectory);
   const manifest = await readIfPresent(manifestPath);
   const patched: string[] = [];
