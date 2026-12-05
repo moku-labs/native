@@ -64,9 +64,61 @@ type BuildResult = {
 | `scaffold` | own | Ensures `projectDir` exists. Nothing else: the mobile `gen/` tree is initialized in `codegen`, because `tauri ios\|android init --ci` refuses to run before `tauri.conf.json` exists. |
 | `codegen` | `project` + `tauri` | `project.generate({ target, profile })` first (the debug profile generates the shell crate on android). Mobile then: `project.setAsideStaleTree({ target })` (a `gen/android` or `gen/apple` made for another app id is renamed aside, so it is initialised again), `tauri.mobileInit()` when `project.getCompleteness()` is `"not-initialized"`, the completeness gate (an `"incomplete"` tree **fails fast** with a `[native]` fix-it pointing at `native doctor` / `native clean --target <t>` — a partial tree is never silently re-initialized), then the idempotent `project.patchMobile({ target, runner: tauri.getRunner(), profile })` pass (debug on android: `.debug` id suffix, `(debug)` name, debug keystore, cleartext; store and dev: all reverted) — Tauri's generated build phase calls a bare `node tauri` command that does not exist. |
 | `icons` | `project` + `tauri` | Source from `project.ensureIconSource()` (`config.app.icon`, or a generated 1024×1024 placeholder), then `tauri.icon({ source })`. Regeneration is skipped **only** when `src-tauri/icons/icon.png` exists, the stamp beside it (`src-tauri/icons/.source` — absolute source path, size, mtime) still describes the current source, AND this pass did not run `mobileInit` (a fresh `gen/` tree ships Tauri's default icons). The stamp is what makes pointing `app.icon` at an OLDER file regenerate, which an mtime comparison alone misses. Then, on android, `project.patchMobileIcons({ target })` re-applies the adaptive icon inset — on EVERY build, also when the set was up to date, because `tauri icon` rewrites the launcher files the inset lives in. Detail: `"up to date"`, `"generated"` or `"placeholder"`. |
-| `compile` | `project` + `tauri.build()` | iOS first calls `project.clearMobileBuildOutput({ target })` — `tauri ios build` renames its fresh `.app` into the archive the previous build left in `gen/apple/build` and fails the SECOND build of a tree with `Directory not empty`. It runs inside the compile phase, so a refusal from that guarded remove is reported as a compile error, and `tauri.build` never starts. Something removed → one `status: "progress"` event with detail `"cleared previous build output"`; nothing removed → silence. Desktop and Android skip it entirely. Then one subprocess covers compile+bundle (D-013), spawned with `env: { MOKU_NATIVE_PROFILE: profile }` so the engine's web build — which tauri runs inside `tauri build` — can tell the profiles apart; `compile` carries the live `onTick` progress stream (`status: "progress"`, real crate counts, never a fake percentage). |
+| `compile` | `project` + `tauri.build()` | iOS and Android builds run inside the [shared Rust cache](#shared-rust-cache) (lock, stamp, owner clean), with `CARGO_TARGET_DIR` in the subprocess env. iOS first calls `project.clearMobileBuildOutput({ target })` — `tauri ios build` renames its fresh `.app` into the archive the previous build left in `gen/apple/build` and fails the SECOND build of a tree with `Directory not empty`. It runs inside the compile phase, so a refusal from that guarded remove is reported as a compile error, and `tauri.build` never starts. Something removed → one `status: "progress"` event with detail `"cleared previous build output"`; nothing removed → silence. Desktop and Android skip it entirely. Then one subprocess covers compile+bundle (D-013), spawned with `env: { MOKU_NATIVE_PROFILE: profile }` so the engine's web build — which tauri runs inside `tauri build` — can tell the profiles apart; `compile` carries the live `onTick` progress stream (`status: "progress"`, real crate counts, never a fake percentage). |
 | `bundle` | (same subprocess) | The transition is **live**: the first output line matching the bundling pattern closes `compile` and opens `bundle` while the subprocess is still running. No transition line: `compile` closes at exit and `bundle` is reported with a zero duration. A failure is attributed to whichever phase is open, so a bundling/signing error reads as `bundle`, not `compile`. **End of compile/bundle, before collect** (still inside the open phase): on android `project.checkShellLinked({ target, profile })` (the project plugin decides whether the profile composes the shell; a tree initialised before the shell existed fails here), then the page check `project.detectPageAgent()` — a **store** build whose page carries the editor agent fails with `[native] store build refused: the page carries the editor agent (<dist>/<file>).` / `Build with debug: true.` and nothing is collected, so no store artifact with the agent reaches `outDir`. A debug or dev build with the agent and any clean page pass. The refusal comes **after the full compile**, not before it: tauri runs the web build inside `tauri build`, so the page that will ship only exists once the subprocess has finished. |
 | `collect` | own (`collect.ts`) | Locates artifacts via the layout from `project.getBundleLayout({ target })`, copies them to `outDir/<target>/` — `outDir/<target>-debug/` for a debug build, so the debug installer never overwrites the store one (same release patterns: the debug profile is a release build type). The artifact flavour picks ONE pattern set, never two: iOS collects the `*-sim/*.app` plus `x86_64/*.app` with `simulator` (both directory names a simulator slice can land under) and the `.ipa` otherwise; Android collects `bundle/**/*elease*/*.aab` with `aab` and `apk/**/*elease*/*.apk` otherwise (the release flavour is pinned in the glob: Gradle writes every build type side by side, so an unpinned `outputs/**` pattern ships a debug installer) — a stale artifact from the other flavour can never ship. Each destination is REMOVED before the copy (`fs.cp` merges into an existing `.app`, leaving stale files inside the bundle), after asserting — on REAL paths, via `project.resolveDerivedPath` — that it is strictly inside `<outDir>/<target>` and that directory strictly inside `outDir`; a lexical comparison reads `<outDir>/<target>` as contained even when it is a symlink into an unrelated tree, and the next statement deletes that tree. Matches are deduplicated by destination name, keeping the NEWEST by mtime: a mobile build leaves one directory per arch and never prunes the ones it did not rebuild, so "whichever the glob yielded last" could ship yesterday's binary. **Zero matches is an error** — never a silent empty success. |
+
+## Shared Rust cache
+
+An iOS or Android build compiles its Rust into **one Cargo target directory per game**, shared by
+every git worktree of the same repository, instead of `<projectDir>/src-tauri/target`. A second copy of
+the game then reuses the compiled registry crates and `tauri` itself, and only its own crates compile.
+The directory reaches cargo as `CARGO_TARGET_DIR` in the env of the one `tauri build` subprocess
+(next to `MOKU_NATIVE_PROFILE`). Desktop targets, `prepare`, `dev`, `gen/`, collect, `project.clean`
+and every config field stay as they were; there is no flag and no event.
+
+- **Where.** `<cacheRoot>/<slug>-<hash>/target`. The cache root is `~/Library/Caches/moku-native` on
+  macOS and `$XDG_CACHE_HOME/moku-native` (when set and absolute) or `~/.cache/moku-native` on Linux;
+  other platforms have none. The key is the git **common directory** of the repository above
+  `projectDir`: `slug` is its folder's name (`memory_missing` → `memory-missing`), `hash` the first
+  12 hex of the SHA-256 of its real path. Two worktrees of one repository (a `.git` file with
+  `gitdir:` and a relative or absolute `commondir`) get the same key; two repositories never do.
+  The walk goes up from `projectDir` and stops before `$HOME`. No `.git` → no shared cache.
+- **When.** Only `ios`/`android`, only with `CARGO_TARGET_DIR` unset or empty in the environment (set
+  it to opt out — a person's own target wins), only where a cache root exists, only with a key.
+  Otherwise the build is exactly as before: env holds only `MOKU_NATIVE_PROFILE`, no lock, no stamp, no
+  extra spawn. The decision is logged once (`build:shared-target` at info, `:off` with a reason at debug).
+- **Lock.** `<cacheDir>/build.lock` (atomic `mkdir`, an `owner.json` with pid, host, project and start
+  time, re-read after writing) is held around the stamp, the owner clean, the build and the built-tree
+  checks, and released in `finally`. A lock is stale when its pid is dead on the same host, when it is
+  older than 12 hours, or when it never got an owner and is older than 60 seconds; a stale lock is taken
+  by an atomic rename, verified, and put back if it turned out to be someone else's live lock. A build
+  that waits says `waiting for the build in <dir> (pid N)` (or `waiting for another build (lock <path>)`)
+  once per distinct holder, as compile `progress` and at info; the wait counts in the compile duration
+  and has no timeout. Ctrl-C leaves the lock; the next build finds the dead pid and takes it.
+- **Owner rule.** Cargo names a path package by its path relative to the workspace root, which is the
+  same in every copy, so the copies share one slot for their own crates (the app, with the page embedded
+  by `generate_context!`, and `tauri-plugin-moku-shell`, with its `include_str!` script) and file times
+  could pass one copy's output off as fresh for another. `<cacheDir>/owners.json` records which copy
+  built each local package last (`project.getLocalCrates()` names them). Before a build, the packages
+  whose owner is another copy are `cargo clean -p`-ed through `tauri.cargoClean`, for the host and for
+  every triple directory in the cache; then this copy becomes their owner, written before `tauri build`
+  so a failed build still makes the next copy clean. Packages this build does not have keep their owner.
+  A repeat build in the same copy cleans nothing; the first build into an empty cache cleans nothing.
+- **Reset.** `<cacheDir>/cache.json` holds `rustc -V`. A different `rustc` (or another stamp format)
+  removes `target/` and `owners.json` and reports `shared Rust cache reset (toolchain changed)`. A
+  `rustc` that cannot be probed leaves the stamp alone. The removal is guarded: the target must really
+  sit inside the cache root (`project.resolveDerivedPath`), else `[native] Refusing to reset the shared
+  Rust cache at "<path>".` — a `<key>` that is a symlink elsewhere is never wiped.
+- **Cargo.lock.** A copy with no `src-tauri/Cargo.lock` starts from `<cacheDir>/Cargo.lock`; after a
+  successful build the copy's lock is saved there. A copy that has its own keeps it. Both are plain
+  copies and only warn when they fail — it is an optimisation.
+- **Delete it by hand.** `rm -rf ~/Library/Caches/moku-native/<key>` (or the whole root); the next build
+  starts cold. `project.clean` does not touch it. A leftover `<projectDir>/src-tauri/target` from older
+  builds is no longer used for phone builds and is not removed.
+- **Seams.** `createBuildApi(ctx, deps, seams = realBuildSeams(ctx))` — the cache root (read from
+  `ctx.env` and `os.homedir()` on use), the git probe, process liveness, clock and sleep. The plugin
+  wiring passes none; tests pass fakes.
 
 ## Events
 
@@ -106,6 +158,9 @@ artifact context).
   however many stale arch directories still hold a copy. A simulator build is unsigned and
   produces a `.app` DIRECTORY whose name carries the product's display name, spaces included —
   hence the recursive copy.
+- **The shared cache is build's, not tauri's or project's.** Where it lives, the lock and the owner
+  rule are build policy; `tauri` only runs `cargo clean`/`rustc -V` (the one subprocess seam) and
+  `project` only names the local crates.
 - **Dependencies resolved once** — `createBuildApi` resolves `project` and `tauri` at
   composition time and threads them through every phase as `deps`; the pipeline never calls
   `ctx.require` per phase.
@@ -121,4 +176,6 @@ artifact context).
   init/completeness gate, the icons freshness rule, the live compile→bundle split), `collect.ts`
   (`bundleRoot()` + `bundlePatterns()` + `collectArtifacts()` — pure locate/copy over a
   `BundleLayout` it is handed), `api.ts` (`prepare`/`run`/`runAll` composition), `types.ts`
-  (`BuildDeps` — the exact `project`/`tauri` slices the pipeline calls).
+  (`BuildDeps` — the exact `project`/`tauri` slices the pipeline calls), `shared-target.ts` (the
+  shared Rust cache: decision, game key, stamp, owner map, `Cargo.lock`), `build-lock.ts` (the lock
+  around it) and `seams.ts` (the impure parts of both).

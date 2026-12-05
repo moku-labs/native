@@ -1,0 +1,476 @@
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ANDROID_PACKAGES,
+  cacheDirOf,
+  createHarness,
+  createProjectDir,
+  createRepo,
+  createSandbox,
+  createSeams,
+  createWorktree,
+  type Harness,
+  RUSTC,
+  type Sandbox
+} from "./shared-fixtures";
+
+/** The Cargo.lock of a copy's generated project. */
+const lockOf = (projectDir: string): string => path.join(projectDir, "src-tauri", "Cargo.lock");
+
+/** The two shell-side packages of an android build, the ones that embed a copy's JS. */
+const SHELL_AND_PURCHASES = ["tauri-plugin-moku-shell", "tauri-plugin-moku-purchases"];
+
+describe("shared Rust cache", () => {
+  let sandbox: Sandbox;
+  let harness: Harness;
+  let copyA: string;
+  let copyB: string;
+  let cacheDir: string;
+
+  /** Reads a JSON file of the cache. */
+  const readCache = async (file: string): Promise<Record<string, unknown>> =>
+    JSON.parse(await readFile(path.join(cacheDir, file), "utf8")) as Record<string, unknown>;
+
+  /** A cache that has compiled before (valid stamp, a target), but has no owner record. */
+  const plantCompiledCache = async (): Promise<void> => {
+    await mkdir(path.join(cacheDir, "target", "release"), { recursive: true });
+    await writeFile(
+      path.join(cacheDir, "cache.json"),
+      JSON.stringify({ format: 1, rustc: RUSTC }),
+      "utf8"
+    );
+  };
+
+  /** Plants a file inside the cached target so a wipe is visible. */
+  const plantMarker = async (): Promise<string> => {
+    const marker = path.join(cacheDir, "target", "marker");
+    await mkdir(path.dirname(marker), { recursive: true });
+    await writeFile(marker, "compiled", "utf8");
+    return marker;
+  };
+
+  /** The value of one key of a cache JSON file. */
+  const cacheValue = async (file: string, key: string): Promise<unknown> => {
+    const content = await readCache(file);
+    return content[key];
+  };
+
+  beforeEach(async () => {
+    sandbox = await createSandbox();
+    harness = createHarness(sandbox);
+    const main = await createRepo(sandbox, "memory_missing");
+    copyA = await createProjectDir(await createWorktree(sandbox, main, "copy-a", "relative"));
+    copyB = await createProjectDir(await createWorktree(sandbox, main, "copy-b", "absolute"));
+    cacheDir = cacheDirOf(sandbox, copyA);
+  });
+
+  afterEach(async () => {
+    await sandbox.dispose();
+  });
+
+  describe("the decision (B1)", () => {
+    it("ios/android in a git repo: tauri.build env carries MOKU_NATIVE_PROFILE and CARGO_TARGET_DIR=<cacheRoot>/<key>/target (bug: the build compiles into the copy's own target)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.buildEnvs).toEqual([
+        { MOKU_NATIVE_PROFILE: "store", CARGO_TARGET_DIR: path.join(cacheDir, "target") }
+      ]);
+      expect(path.relative(sandbox.cacheRoot, cacheDir)).toMatch(/^memory-missing-[0-9a-f]{12}$/);
+      expect(harness.log.info).toHaveBeenCalledWith("build:shared-target", { cacheDir });
+    });
+
+    it("a CARGO_TARGET_DIR of the person's own wins: env unchanged, no cache, no cargo, no rustc (bug: the opt-out is ignored)", async () => {
+      harness.environment.set("CARGO_TARGET_DIR", "/my/own/target");
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.buildEnvs).toEqual([{ MOKU_NATIVE_PROFILE: "store" }]);
+      expect(harness.calls).toEqual(["build"]);
+      expect(existsSync(sandbox.cacheRoot)).toBe(false);
+      expect(harness.log.debug).toHaveBeenCalledWith("build:shared-target:off", { reason: "env" });
+    });
+
+    it("an EMPTY CARGO_TARGET_DIR is no choice at all", async () => {
+      harness.environment.set("CARGO_TARGET_DIR", "");
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.buildEnvs[0]).toHaveProperty("CARGO_TARGET_DIR");
+    });
+
+    it("a desktop target is untouched (bug: desktop bundles live under target/release and would vanish from the copy)", async () => {
+      await harness.build({ projectDir: copyA, target: "macos" });
+
+      expect(harness.buildEnvs).toEqual([{ MOKU_NATIVE_PROFILE: "store" }]);
+      expect(harness.calls).toEqual(["build"]);
+      expect(harness.log.debug).toHaveBeenCalledWith("build:shared-target:off", {
+        reason: "desktop"
+      });
+    });
+
+    it("no git above the project directory: unchanged (bug: a temp project dir writes into a shared cache)", async () => {
+      const lonely = path.join(sandbox.root, "lonely");
+      await mkdir(lonely);
+
+      await harness.build({ projectDir: lonely, target: "ios" });
+
+      expect(harness.buildEnvs).toEqual([{ MOKU_NATIVE_PROFILE: "store" }]);
+      expect(harness.calls).toEqual(["build"]);
+      expect(harness.log.debug).toHaveBeenCalledWith("build:shared-target:off", {
+        reason: "no-git"
+      });
+    });
+
+    it("a platform without a cache root: unchanged", async () => {
+      await harness.build({
+        projectDir: copyA,
+        target: "android",
+        seams: createSeams(sandbox, { cacheRoot: undefined })
+      });
+
+      expect(harness.buildEnvs).toEqual([{ MOKU_NATIVE_PROFILE: "store" }]);
+      expect(harness.log.debug).toHaveBeenCalledWith("build:shared-target:off", {
+        reason: "platform"
+      });
+    });
+  });
+
+  describe("the owner map (B5): a copy never ships another copy's JS", () => {
+    it("first build into an empty cache: no cargo clean, owners written for every local package (bug: a needless full rebuild)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.cleans).toEqual([]);
+      expect(await readCache("owners.json")).toEqual({
+        "memory-missing": copyA,
+        "tauri-plugin-moku-shell": copyA,
+        "tauri-plugin-moku-purchases": copyA
+      });
+    });
+
+    it("copy A then copy B: cargo clean of exactly the app, the shell and purchases, for the host and the android triple (bug: B ships A's JS; or cleaning tauri = full rebuild)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(harness.cleans).toEqual([
+        { copy: "copy-b", triple: undefined, packages: [...ANDROID_PACKAGES] },
+        { copy: "copy-b", triple: "aarch64-linux-android", packages: [...ANDROID_PACKAGES] }
+      ]);
+      expect(await cacheValue("owners.json", "tauri-plugin-moku-shell")).toBe(copyB);
+    });
+
+    it("copy B again: nothing is foreign, no cargo clean (bug: every repeat build is a full rebuild)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      await harness.build({ projectDir: copyB, target: "android" });
+      const cleansBefore = harness.cleans.length;
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(harness.cleans).toHaveLength(cleansBefore);
+    });
+
+    it("A android → B ios → B android: ios cleans the app only, the later android build still cleans the shell and purchases A built (bug: the shell's old JS survives a detour through ios)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      await harness.build({ projectDir: copyB, target: "ios" });
+      expect(harness.cleans).toEqual([
+        { copy: "copy-b", triple: undefined, packages: ["memory-missing"] },
+        { copy: "copy-b", triple: "aarch64-linux-android", packages: ["memory-missing"] }
+      ]);
+      expect(await readCache("owners.json")).toEqual({
+        "memory-missing": copyB,
+        "tauri-plugin-moku-shell": copyA,
+        "tauri-plugin-moku-purchases": copyA
+      });
+
+      harness.cleans.length = 0;
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(harness.cleans.map(clean => clean.triple)).toEqual([
+        undefined,
+        "aarch64-apple-ios",
+        "aarch64-linux-android"
+      ]);
+      for (const clean of harness.cleans) expect(clean.packages).toEqual(SHELL_AND_PURCHASES);
+    });
+
+    it("tauri.build throws after the clean: the owners already name this copy (bug: the next copy trusts a half-built slot)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      harness.onBuild.run = async () => {
+        throw new Error("[native] gradle exploded");
+      };
+
+      await expect(harness.build({ projectDir: copyB, target: "android" })).rejects.toThrow(
+        "gradle exploded"
+      );
+
+      expect(harness.cleans).not.toHaveLength(0);
+      expect(Object.values(await readCache("owners.json"))).toEqual([copyB, copyB, copyB]);
+    });
+
+    it("a cargo clean that fails fails the build and leaves the owners as they were (bug: ownership claimed over output that was never cleaned)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      harness.cleanFailure.error = new Error("[native] cargo clean failed");
+
+      await expect(harness.build({ projectDir: copyB, target: "android" })).rejects.toThrow(
+        "cargo clean failed"
+      );
+
+      expect(Object.values(await readCache("owners.json"))).toEqual([copyA, copyA, copyA]);
+      expect(harness.buildEnvs).toHaveLength(1);
+    });
+
+    it("a target with no owner record at all counts every package as foreign", async () => {
+      await plantCompiledCache();
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.cleans[0]?.packages).toEqual([...ANDROID_PACKAGES]);
+    });
+
+    it("an unreadable owner map is read as empty, not as a crash", async () => {
+      await plantCompiledCache();
+      await writeFile(path.join(cacheDir, "owners.json"), '["not", "a", "map"]', "utf8");
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.cleans).not.toHaveLength(0);
+      expect(await cacheValue("owners.json", "memory-missing")).toBe(copyA);
+    });
+
+    it("owner entries of another shape are dropped when the map is rewritten", async () => {
+      await plantCompiledCache();
+      await writeFile(
+        path.join(cacheDir, "owners.json"),
+        JSON.stringify({ "memory-missing": copyA, "tauri-plugin-moku-shell": 42 }),
+        "utf8"
+      );
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      // the shell had no valid owner → cleaned; the app was ours → not named
+      expect(harness.cleans[0]?.packages).toEqual(SHELL_AND_PURCHASES);
+    });
+  });
+
+  describe("the toolchain stamp (B4)", () => {
+    it("the first build writes the stamp and reports no reset (nothing existed to reset)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(await readCache("cache.json")).toEqual({ format: 1, rustc: RUSTC });
+      expect(harness.progress).toEqual([]);
+    });
+
+    it("rustc changed: target and owners are removed, a reset progress is emitted, the stamp is rewritten (bug: output of another compiler is reused)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      const marker = await plantMarker();
+      harness.toolchain.rustc = "rustc 1.92.0 (new)";
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(existsSync(marker)).toBe(false);
+      expect(harness.progress).toEqual(["shared Rust cache reset (toolchain changed)"]);
+      expect(await readCache("cache.json")).toEqual({ format: 1, rustc: "rustc 1.92.0 (new)" });
+      // Owners were wiped with the target, so nothing is cleaned in a target that is gone.
+      expect(harness.cleans).toEqual([]);
+      expect(await cacheValue("owners.json", "memory-missing")).toBe(copyB);
+    });
+
+    it("another stamp format is a reset too", async () => {
+      await mkdir(path.join(cacheDir, "target"), { recursive: true });
+      await writeFile(
+        path.join(cacheDir, "cache.json"),
+        JSON.stringify({ format: 99, rustc: RUSTC }),
+        "utf8"
+      );
+      const marker = await plantMarker();
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(existsSync(marker)).toBe(false);
+      expect(await readCache("cache.json")).toEqual({ format: 1, rustc: RUSTC });
+    });
+
+    it("the same rustc keeps the cache (bug: every build starts from scratch)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      const marker = await plantMarker();
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(existsSync(marker)).toBe(true);
+      expect(harness.progress).toEqual([]);
+    });
+
+    it("rustc cannot be probed: no check, the stamp stays as it is (bug: a missing rustc wipes a good cache)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      const marker = await plantMarker();
+      harness.toolchain.rustc = undefined;
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(existsSync(marker)).toBe(true);
+      expect(await readCache("cache.json")).toEqual({ format: 1, rustc: RUSTC });
+    });
+
+    it("a <key> that is a symlink out of the cache root is refused and nothing outside is wiped (bug: the reset deletes a foreign tree)", async () => {
+      const elsewhere = path.join(sandbox.root, "elsewhere");
+      const precious = path.join(elsewhere, "target", "precious");
+      await mkdir(path.dirname(precious), { recursive: true });
+      await writeFile(precious, "keep me", "utf8");
+      await mkdir(sandbox.cacheRoot, { recursive: true });
+      await symlink(elsewhere, cacheDir);
+
+      await expect(harness.build({ projectDir: copyA, target: "android" })).rejects.toThrow(
+        `[native] Refusing to reset the shared Rust cache at "${path.join(cacheDir, "target")}".\n  It is not inside "${sandbox.cacheRoot}".`
+      );
+
+      expect(await readFile(precious, "utf8")).toBe("keep me");
+      expect(harness.calls).not.toContain("build");
+      expect(existsSync(path.join(elsewhere, "build.lock"))).toBe(false);
+    });
+  });
+
+  describe("the lock around a build (B3, B7)", () => {
+    it("the lock is held while tauri.build runs, the stamp and the clean come first, and the lock is gone after (bug: two builds in one cache)", async () => {
+      const lockDir = path.join(cacheDir, "build.lock");
+      const seen: boolean[] = [];
+      harness.onBuild.run = async () => {
+        seen.push(existsSync(lockDir));
+      };
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(seen).toEqual([true]);
+      expect(existsSync(lockDir)).toBe(false);
+      expect(harness.calls).toEqual(["rustcVersion", "getLocalCrates", "build"]);
+    });
+
+    it("abort: tauri.build throws → the lock directory is gone (bug: one failed build blocks the next)", async () => {
+      harness.onBuild.run = async () => {
+        throw new Error("[native] boom");
+      };
+
+      await expect(harness.build({ projectDir: copyA, target: "android" })).rejects.toThrow("boom");
+
+      expect(existsSync(path.join(cacheDir, "build.lock"))).toBe(false);
+    });
+
+    it("a lock left by a dead pid is taken by the next build, without a wait message", async () => {
+      const lockDir = path.join(cacheDir, "build.lock");
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(
+        path.join(lockDir, "owner.json"),
+        JSON.stringify({
+          pid: 999,
+          hostname: "test-host",
+          projectDir: copyB,
+          startedAt: Date.now()
+        }),
+        "utf8"
+      );
+
+      await harness.build({
+        projectDir: copyA,
+        target: "android",
+        seams: createSeams(sandbox, { isAlive: pid => pid !== 999 })
+      });
+
+      expect(harness.progress).toEqual([]);
+      expect(harness.buildEnvs).toHaveLength(1);
+    });
+
+    it("a live build in another copy: compile progress and an info log say who is waited for, and the build proceeds after release", async () => {
+      const lockDir = path.join(cacheDir, "build.lock");
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(
+        path.join(lockDir, "owner.json"),
+        JSON.stringify({
+          pid: 777,
+          hostname: "test-host",
+          projectDir: copyB,
+          startedAt: Date.now()
+        }),
+        "utf8"
+      );
+      let sleeps = 0;
+      const sleep = async () => {
+        sleeps += 1;
+        if (sleeps === 2) await rm(lockDir, { recursive: true });
+      };
+
+      await harness.build({
+        projectDir: copyA,
+        target: "android",
+        seams: createSeams(sandbox, { sleep })
+      });
+
+      const message = `waiting for the build in ${copyB} (pid 777)`;
+      expect(harness.progress).toEqual([message]);
+      expect(harness.log.info).toHaveBeenCalledWith(message);
+      expect(harness.buildEnvs).toHaveLength(1);
+    });
+  });
+
+  describe("the shared Cargo.lock (B6)", () => {
+    it("a copy without a Cargo.lock starts from the cached one (bug: crates.io versions drift between copies, extra compiles)", async () => {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(path.join(cacheDir, "Cargo.lock"), "cached lock", "utf8");
+      let seenByCargo = "";
+      harness.onBuild.run = async () => {
+        seenByCargo = await readFile(lockOf(copyA), "utf8");
+      };
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(seenByCargo).toBe("cached lock");
+    });
+
+    it("a copy with its own Cargo.lock keeps it, and its lock is what gets saved (bug: the cache overwrites a copy's lock)", async () => {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(path.join(cacheDir, "Cargo.lock"), "cached lock", "utf8");
+      await writeFile(lockOf(copyA), "own lock", "utf8");
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(await readFile(lockOf(copyA), "utf8")).toBe("own lock");
+      expect(await readFile(path.join(cacheDir, "Cargo.lock"), "utf8")).toBe("own lock");
+    });
+
+    it("after a successful build the copy's lock is saved for the next copy", async () => {
+      harness.onBuild.run = async () => {
+        await writeFile(lockOf(copyA), "written by cargo", "utf8");
+      };
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(await readFile(path.join(cacheDir, "Cargo.lock"), "utf8")).toBe("written by cargo");
+    });
+
+    it("a failed build saves nothing (bug: a lock of a broken resolve poisons the next copy)", async () => {
+      harness.onBuild.run = async () => {
+        await writeFile(lockOf(copyA), "half resolved", "utf8");
+        throw new Error("[native] failed");
+      };
+
+      await expect(harness.build({ projectDir: copyA, target: "android" })).rejects.toThrow();
+
+      expect(existsSync(path.join(cacheDir, "Cargo.lock"))).toBe(false);
+    });
+
+    it("a copy that fails (seed or save) is logged at warn and the build goes on (bug: an optimisation fails the build)", async () => {
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(path.join(cacheDir, "Cargo.lock"), "cached lock", "utf8");
+      await rm(path.join(copyA, "src-tauri"), { recursive: true });
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.buildEnvs).toHaveLength(1);
+      const directions = harness.log.warn.mock.calls.map(
+        call => (call[1] as { direction: string }).direction
+      );
+      expect(directions).toEqual(["seed", "save"]);
+    });
+  });
+});

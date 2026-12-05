@@ -2,7 +2,7 @@
  * @file build plugin — type definitions.
  */
 
-import type { LogApi } from "@moku-labs/common";
+import type { EnvApi, LogApi } from "@moku-labs/common";
 import type { PluginCtx } from "@moku-labs/core";
 import type {
   BuildFlavor,
@@ -80,9 +80,58 @@ export type BuildDeps = {
     | "patchMobileIcons"
     | "detectPageAgent"
     | "checkShellLinked"
+    | "getLocalCrates"
   >;
-  readonly tauri: Pick<TauriApi, "build" | "mobileInit" | "icon" | "getRunner">;
+  readonly tauri: Pick<
+    TauriApi,
+    "build" | "mobileInit" | "icon" | "getRunner" | "cargoClean" | "rustcVersion"
+  >;
 };
+
+/**
+ * The filesystem facts the game-key walk and the shared target need, injectable so the key
+ * is a pure function over plain strings and a test describes a repository layout without
+ * a real one.
+ */
+export type GitProbe = {
+  /** Whether a directory entry (file, directory or link) exists at `target`. */
+  hasEntry(target: string): boolean;
+  /** Whether `target` is a directory. */
+  isDirectory(target: string): boolean;
+  /** The text content of `target`, or `undefined` when it is absent or unreadable. */
+  readText(target: string): string | undefined;
+  /** The real path of `target` (symlinks followed); `target` itself when it cannot be resolved. */
+  realpath(target: string): string;
+};
+
+/**
+ * Everything impure the shared Rust cache touches, behind one seam: where the cache lives,
+ * the git facts, process liveness, the clock and the wait. Tests pass fakes; the real ones are
+ * {@link BuildSeams} from `realBuildSeams`.
+ */
+export type SharedTargetSeams = {
+  /** The cache root for this platform, or `undefined` where the shared cache is not used. */
+  readonly cacheRoot: string | undefined;
+  /** The user's home directory — the game-key walk stops before it. */
+  readonly home: string;
+  /** The git probe the game-key walk reads. */
+  readonly fs: GitProbe;
+  /** Whether a process with this pid is running (a permission-denied probe counts as alive). */
+  isAlive(pid: number): boolean;
+  /** The wall clock, in milliseconds since the epoch (lock ages are measured with it). */
+  now(): number;
+  /** Waits `ms` milliseconds (the lock poll interval). */
+  sleep(ms: number): Promise<void>;
+  /** The machine's host name (a lock owner's pid only counts on the same host). */
+  hostname(): string;
+  /** This process's pid. */
+  readonly pid: number;
+  /** The lock poll interval in milliseconds. */
+  readonly pollMs: number;
+};
+
+/** The seams the build plugin's impure parts go through; the third argument of `createBuildApi`. */
+export type BuildSeams = { readonly sharedTarget: SharedTargetSeams };
 
 /** Public API of the build plugin — the per-target pipeline orchestrator. */
 export type Api = {
@@ -153,10 +202,12 @@ export type Api = {
 /**
  * Domain context for the build plugin's pipeline: core's `PluginCtx` (build declares no
  * config and no state, and emits the framework's own `Events`) plus `global` and the `log`
- * core API (MC2). No `require`: the two dependency APIs are resolved once at the wiring
+ * and `env` core APIs (MC2, MC3). No `require`: the two dependency APIs are resolved once at the wiring
  * point by the real `ctx.require` and travel as {@link BuildDeps}.
  */
 export type BuildContext = PluginCtx<Record<string, never>, Record<string, never>, Events> & {
   readonly global: Readonly<GlobalConfig>;
   readonly log: LogApi;
+  /** The resolved environment (`CARGO_TARGET_DIR` opt-out, `XDG_CACHE_HOME`) — MC3. */
+  readonly env: EnvApi;
 };

@@ -6,7 +6,10 @@
 import path from "node:path";
 import type { BuildProfile, NativePhase, Target } from "../../config";
 import { emitPhase, profileOf } from "./phase";
-import type { BuildContext, BuildDeps, RunOptions } from "./types";
+import { realBuildSeams } from "./seams";
+import type { SharedTarget } from "./shared-target";
+import { resolveSharedTarget, runWithSharedCache } from "./shared-target";
+import type { BuildContext, BuildDeps, BuildSeams, RunOptions } from "./types";
 
 /**
  * Builds the refusal for a store build whose page carries the editor agent (Decision D7).
@@ -76,6 +79,27 @@ function formatCompileTickDetail(tick: { crate: string; index?: number; total?: 
   const counter =
     tick.index !== undefined && tick.total !== undefined ? ` ${tick.index}/${tick.total}` : "";
   return `Compiling ${tick.crate}${counter}`;
+}
+
+/**
+ * Builds the environment of the one `tauri build` subprocess: the run's profile, plus the shared
+ * Cargo target when the build uses the shared Rust cache. Without it the environment is exactly
+ * the profile — nothing else is set.
+ *
+ * @param profile - The run's profile.
+ * @param shared - The shared cache, when this build uses it.
+ * @returns The extra environment variables for the subprocess.
+ * @example
+ * ```ts
+ * buildEnvironment("store", undefined); // { MOKU_NATIVE_PROFILE: "store" }
+ * ```
+ */
+function buildEnvironment(
+  profile: BuildProfile,
+  shared: SharedTarget | undefined
+): Record<string, string> {
+  if (shared === undefined) return { MOKU_NATIVE_PROFILE: profile };
+  return { MOKU_NATIVE_PROFILE: profile, CARGO_TARGET_DIR: shared.targetDir };
 }
 
 /** The measured durations of the shared `compile`/`bundle` subprocess. */
@@ -151,13 +175,16 @@ function reportCompileAndBundleDone(
  * remove surfaces as a compile error rather than an unattributed throw.
  *
  * The run's profile reaches the engine's web build as `MOKU_NATIVE_PROFILE` in the spawned
- * tauri CLI's environment. After the subprocess, still inside the open phase, the built tree
+ * tauri CLI's environment. An ios/android build with the shared Rust cache (`shared-target.ts`)
+ * also gets `CARGO_TARGET_DIR`, and the subprocess runs inside the cache's lock — waiting for
+ * another build counts in the compile duration. After the subprocess, still inside the open phase, the built tree
  * is checked ({@link checkBuiltTree}): a failing check is that phase's error, and nothing
  * is collected.
  *
  * @param ctx - The build pipeline's domain context.
  * @param deps - The resolved project/tauri APIs.
  * @param opts - The target plus the platform build flags to forward.
+ * @param seams - The impure parts of the shared Rust cache (default: the real ones).
  * @returns The measured `compile` and `bundle` phase durations.
  * @throws {Error} Whatever `tauri.build()` or the built-tree checks throw (already reported
  *   via native:phase).
@@ -165,7 +192,8 @@ function reportCompileAndBundleDone(
 export async function runCompileAndBundle(
   ctx: BuildContext,
   deps: BuildDeps,
-  opts: RunOptions
+  opts: RunOptions,
+  seams: BuildSeams = realBuildSeams(ctx)
 ): Promise<CompileAndBundleTimings> {
   const { target } = opts;
   const profile = profileOf(opts);
@@ -178,42 +206,47 @@ export async function runCompileAndBundle(
     // Inside the try: a refused remove is a compile error, not an unattributed throw.
     await clearIosBuildOutput(ctx, deps, target);
 
-    // One subprocess for both phases; its output drives the live compile→bundle switch.
-    await deps.tauri.build({
-      target,
-      simulator: opts.simulator,
-      aab: opts.aab,
-      exportMethod: ctx.global.signing.apple?.exportMethod,
-      env: { MOKU_NATIVE_PROFILE: profile },
-      /**
-       * Forwards one parsed compile tick as a `native:phase` "progress" event — until the
-       * bundle phase opens, after which a "compiling" line would contradict the open phase.
-       *
-       * @param tick - The parsed compile tick.
-       */
-      onTick: tick => {
-        if (transitionAt !== undefined) return;
-        emitPhase(ctx, target, "compile", "progress", { detail: formatCompileTickDetail(tick) });
-      },
-      /**
-       * Closes `compile` and opens `bundle` the moment the subprocess reports it started
-       * bundling — while it is still running.
-       *
-       * @param line - A single scrubbed output line.
-       */
-      onOutput: line => {
-        if (transitionAt !== undefined) return;
-        if (!BUNDLING_TRANSITION_PATTERN.test(line)) return;
-        transitionAt = performance.now();
-        emitPhase(ctx, target, "compile", "done", {
-          durationMs: Math.round(transitionAt - startedAt)
-        });
-        emitPhase(ctx, target, "bundle", "start");
-      }
-    });
+    // The shared Rust cache decides after the iOS clear, still inside the open phase.
+    const shared = resolveSharedTarget(ctx, seams, target);
 
-    // Still inside the open phase: a failing built-tree check is that phase's error.
-    await checkBuiltTree(ctx, deps, target, profile);
+    // One subprocess for both phases; its output drives the live compile→bundle switch.
+    await runWithSharedCache(ctx, deps, { seams, shared, target }, async () => {
+      await deps.tauri.build({
+        target,
+        simulator: opts.simulator,
+        aab: opts.aab,
+        exportMethod: ctx.global.signing.apple?.exportMethod,
+        env: buildEnvironment(profile, shared),
+        /**
+         * Forwards one parsed compile tick as a `native:phase` "progress" event — until the
+         * bundle phase opens, after which a "compiling" line would contradict the open phase.
+         *
+         * @param tick - The parsed compile tick.
+         */
+        onTick: tick => {
+          if (transitionAt !== undefined) return;
+          emitPhase(ctx, target, "compile", "progress", { detail: formatCompileTickDetail(tick) });
+        },
+        /**
+         * Closes `compile` and opens `bundle` the moment the subprocess reports it started
+         * bundling — while it is still running.
+         *
+         * @param line - A single scrubbed output line.
+         */
+        onOutput: line => {
+          if (transitionAt !== undefined) return;
+          if (!BUNDLING_TRANSITION_PATTERN.test(line)) return;
+          transitionAt = performance.now();
+          emitPhase(ctx, target, "compile", "done", {
+            durationMs: Math.round(transitionAt - startedAt)
+          });
+          emitPhase(ctx, target, "bundle", "start");
+        }
+      });
+
+      // Still inside the open phase (and the lock): a failing built-tree check is that phase's error.
+      await checkBuiltTree(ctx, deps, target, profile);
+    });
   } catch (error) {
     // The failure belongs to whichever phase is still open when the subprocess dies.
     const openPhase: NativePhase = transitionAt === undefined ? "compile" : "bundle";
