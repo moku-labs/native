@@ -697,6 +697,12 @@ type MokuNative = {
   one is not listed by Play). `finish` consumes a `consumable` and acknowledges a `once`
   product; `ITEM_NOT_OWNED` counts as finished. Pending purchases are accepted
   (`enableOneTimeProducts`). No receipt verification.
+- **Do not turn on multi-quantity in Play Console.** The shell does not read `quantity`: one
+  purchase is one unit, so a player who buys three gets one.
+- **Kind `once` is not ready yet.** Play keeps listing an acknowledged purchase, and `records`
+  does not say "acknowledged", so after a relaunch it comes back and stays in the engine's
+  `pending()` for good. This is fixed before the first `once` product ships; until then every
+  product is `consumable` (`@moku-labs/game`'s `storePurchases` warns on a `once` row).
 
 **Events and CSS.** The shell pushes through `globalThis.__MOKU_NATIVE_PUSH__`:
 
