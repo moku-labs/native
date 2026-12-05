@@ -161,18 +161,80 @@ describe("acquireBuildLock (B3)", () => {
     ]);
   });
 
-  it("a pid on ANOTHER host is not judged dead — only the 12 h ceiling frees it (bug: a shared home steals a live build's lock)", async () => {
-    await plantLock(owner({ hostname: "other-host", pid: 999 }));
+  it("R4-1: a DEAD pid recorded under another host name is stale at once (bug: macOS renamed the host with the network and a crashed build blocked the next one for 12 h)", async () => {
+    await plantLock(owner({ hostname: "old-wifi-name", pid: 999 }));
+    const sleep = vi.fn(async () => {});
+
+    await acquire({ isAlive: pid => pid !== 999, sleep });
+
+    expect(waits).toEqual([]);
+    expect(sleep).not.toHaveBeenCalled();
+    expect(await holderPid()).toBe(4242);
+  });
+
+  describe("a reused pid (R4-1): the holder's process start time", () => {
+    const recordedStart = 1_700_000_000_000;
+
+    it("an alive pid whose process started more than 5 s off the recorded start is stale (bug: a reused pid keeps a dead build's lock for 12 h)", async () => {
+      await plantLock(owner({ processStartedAt: recordedStart }));
+      const processStartedAt = vi.fn(async () => recordedStart + 60_000);
+      const sleep = vi.fn(async () => {});
+
+      await acquire({ processStartedAt, sleep });
+
+      expect(waits).toEqual([]);
+      expect(sleep).not.toHaveBeenCalled();
+      expect(await holderPid()).toBe(4242);
+      expect(processStartedAt).toHaveBeenCalledWith(777);
+    });
+
+    /** What `ps` answers for the holder's pid. */
+    type StartProbe = () => Promise<number | undefined>;
+    const cases: [string, StartProbe, boolean][] = [
+      ["matches within 5 s", async () => recordedStart + 3000, true],
+      ["cannot be told", async () => undefined, true],
+      ["is far off but owner.json has no recorded start (an older build)", async () => 1, false]
+    ];
+
+    it.each(
+      cases
+    )("an alive pid whose start %s: waits (bug: a live build's lock is taken)", async (_label, processStartedAt, recorded) => {
+      await plantLock(owner(recorded ? { processStartedAt: recordedStart } : {}));
+      let sleeps = 0;
+      const sleep = async () => {
+        sleeps += 1;
+        await rm(lockDir, { recursive: true });
+      };
+
+      await acquire({ processStartedAt, sleep });
+
+      expect(waits).toEqual(["waiting for the build in /games/a (pid 777)"]);
+      expect(sleeps).toBe(1);
+    });
+
+    it("the lock records this process's own start time (bug: nothing to compare, a reused pid is never noticed)", async () => {
+      const processStartedAt = vi.fn(async (pid: number) => (pid === 4242 ? 123_456 : undefined));
+
+      await acquire({ processStartedAt });
+
+      expect(await readOwnerFile()).toMatchObject({ pid: 4242, processStartedAt: 123_456 });
+    });
+  });
+
+  it("R4-1: past 60 min of waiting on a live holder, the acquire throws naming the copy, the pid and the lock to delete (bug: a wedged build hangs every later build forever)", async () => {
+    let now = 1_700_000_000_000;
+    await plantLock(owner({ startedAt: now }));
     let sleeps = 0;
     const sleep = async () => {
       sleeps += 1;
-      await rm(lockDir, { recursive: true });
+      now += 25 * 60 * 1000;
     };
 
-    await acquire({ isAlive: () => false, sleep });
-
-    expect(waits).toHaveLength(1);
-    expect(sleeps).toBe(1);
+    await expect(acquire({ now: () => now, sleep })).rejects.toThrow(
+      `[native] Waited 60 min for the shared Rust cache, held by copy "/games/a" (pid 777).\n  If no build is running, delete "${lockDir}" and build again.`
+    );
+    expect(sleeps).toBe(3);
+    expect(await holderPid()).toBe(777);
   });
 
   it("a lock older than 12 hours is stale whatever its pid says (bug: a reused pid blocks builds forever)", async () => {
@@ -508,6 +570,68 @@ describe("acquireBuildLock (B3)", () => {
       expect(await holderPid()).toBe(firstPid === 200 ? 300 : 200);
       await second.release();
       expect(existsSync(takeoverDir())).toBe(false);
+    });
+
+    it("R4-2 A/B/C: B judged A's ownerless lock stale, C took it and re-created the lock fresh before B's takeover → B leaves C's lock alone and waits, exactly one holder (bug: B removes the lock C is about to own)", async () => {
+      // A died between its mkdir and its owner.json: an ownerless lock past the grace minute.
+      await plantLock(undefined);
+      const longAgo = new Date(Date.now() - 120_000);
+      await utimes(lockDir, longAgo, longAgo);
+      const bJudged = gate();
+      const bGo = gate();
+      const cCreated = gate();
+      const cGo = gate();
+      const bWaiting = gate();
+      let bStale = false;
+      let cPaused = false;
+
+      const b = racer({
+        pid: 200,
+        projectDir: "/games/b-racer",
+        probe: async step => {
+          if (step === "stale" && !bStale) {
+            bStale = true;
+            bJudged.open();
+            await bGo.promise;
+          }
+        },
+        onWait: () => bWaiting.open()
+      });
+      await bJudged.promise;
+
+      // C takes A's dead lock itself and stands between its mkdir and its owner.json write.
+      const c = racer({
+        pid: 300,
+        projectDir: "/games/c",
+        probe: async step => {
+          if (step === "created" && !cPaused) {
+            cPaused = true;
+            cCreated.open();
+            await cGo.promise;
+          }
+        }
+      });
+      await cCreated.promise;
+
+      // Now B runs the takeover it judged before C came.
+      bGo.open();
+      await Promise.race([bWaiting.promise, b.lock]);
+
+      expect(b.held.value).toBe(false);
+      expect(existsSync(lockDir)).toBe(true);
+      expect(existsSync(path.join(lockDir, "owner.json"))).toBe(false);
+      expect(b.waits).toEqual([`waiting for another build (lock ${lockDir})`]);
+
+      cGo.open();
+      const cLock = await c.lock;
+      expect(await holderPid()).toBe(300);
+      expect(b.held.value).toBe(false);
+
+      await cLock.release();
+      const bLock = await b.lock;
+      expect(await holderPid()).toBe(200);
+      expect(existsSync(takeoverDir())).toBe(false);
+      await bLock.release();
     });
 
     it("two acquires of ONE process in the same millisecond: the second waits for the first, only the nonce tells them apart (bug: same pid and start time, both believe they hold)", async () => {

@@ -118,11 +118,16 @@ export type SharedTargetSeams = {
   readonly fs: GitProbe;
   /** Whether a process with this pid is running (a permission-denied probe counts as alive). */
   isAlive(pid: number): boolean;
+  /**
+   * When the process with this pid started, in epoch milliseconds, or `undefined` when that
+   * cannot be told. A live pid whose start differs from the one a lock recorded was reused.
+   */
+  processStartedAt(pid: number): Promise<number | undefined>;
   /** The wall clock, in milliseconds since the epoch (lock ages are measured with it). */
   now(): number;
   /** Waits `ms` milliseconds (the lock poll interval). */
   sleep(ms: number): Promise<void>;
-  /** The machine's host name (a lock owner's pid only counts on the same host). */
+  /** The machine's host name, recorded in a lock's owner for the person reading it. */
   hostname(): string;
   /** This process's pid. */
   readonly pid: number;

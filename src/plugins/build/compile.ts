@@ -7,7 +7,6 @@ import path from "node:path";
 import type { BuildProfile, NativePhase, Target } from "../../config";
 import { emitPhase, profileOf } from "./phase";
 import { realBuildSeams } from "./seams";
-import type { SharedTarget } from "./shared-target";
 import { resolveSharedTarget, runWithSharedCache } from "./shared-target";
 import type { BuildContext, BuildDeps, BuildSeams, RunOptions } from "./types";
 
@@ -87,7 +86,7 @@ function formatCompileTickDetail(tick: { crate: string; index?: number; total?: 
  * the profile — nothing else is set.
  *
  * @param profile - The run's profile.
- * @param shared - The shared cache, when this build uses it.
+ * @param cargoTargetDirectory - The shared cache's Cargo target, when this build uses it.
  * @returns The extra environment variables for the subprocess.
  * @example
  * ```ts
@@ -96,10 +95,10 @@ function formatCompileTickDetail(tick: { crate: string; index?: number; total?: 
  */
 function buildEnvironment(
   profile: BuildProfile,
-  shared: SharedTarget | undefined
+  cargoTargetDirectory: string | undefined
 ): Record<string, string> {
-  if (shared === undefined) return { MOKU_NATIVE_PROFILE: profile };
-  return { MOKU_NATIVE_PROFILE: profile, CARGO_TARGET_DIR: shared.targetDir };
+  if (cargoTargetDirectory === undefined) return { MOKU_NATIVE_PROFILE: profile };
+  return { MOKU_NATIVE_PROFILE: profile, CARGO_TARGET_DIR: cargoTargetDirectory };
 }
 
 /** The measured durations of the shared `compile`/`bundle` subprocess. */
@@ -210,13 +209,13 @@ export async function runCompileAndBundle(
     const shared = resolveSharedTarget(ctx, seams, target);
 
     // One subprocess for both phases; its output drives the live compile→bundle switch.
-    await runWithSharedCache(ctx, deps, { seams, shared, target }, async () => {
+    await runWithSharedCache(ctx, deps, { seams, shared, target }, async cargoTargetDirectory => {
       await deps.tauri.build({
         target,
         simulator: opts.simulator,
         aab: opts.aab,
         exportMethod: ctx.global.signing.apple?.exportMethod,
-        env: buildEnvironment(profile, shared),
+        env: buildEnvironment(profile, cargoTargetDirectory),
         /**
          * Forwards one parsed compile tick as a `native:phase` "progress" event — until the
          * bundle phase opens, after which a "compiling" line would contradict the open phase.

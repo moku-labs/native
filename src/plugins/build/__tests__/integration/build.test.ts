@@ -3,7 +3,7 @@
    Node-mirroring reconciliation — not a lazy `null` fallback (matches tauri's own tests). */
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import type { NativeCompleteEvent, NativePhaseEvent } from "../../../../config";
@@ -12,7 +12,16 @@ import { projectPlugin } from "../../../project";
 import { tauriPlugin } from "../../../tauri";
 import type { SpawnFn } from "../../../tauri/types";
 import { buildPlugin } from "../../index";
-import type { RunOptions } from "../../types";
+import { realBuildSeams } from "../../seams";
+import type { BuildContext, RunOptions } from "../../types";
+
+// R4-6: the app's build plugin passes no seams, so it would get the real ones — the real
+// ~/Library/Caches/moku-native. Every app of this file gets fakes (temp cache root, no git).
+vi.mock(import("../../seams"), async importOriginal => {
+  const actual = await importOriginal();
+  const { fakeBuildSeams } = await import("../fake-seams");
+  return { ...actual, realBuildSeams: fakeBuildSeams };
+});
 
 // Scoped harness: composes project + tauri + build (build's real dependency graph),
 // so this test never depends on sibling plugins (doctor/cli) being implemented.
@@ -114,6 +123,14 @@ describe("build plugin integration", () => {
 
   /** The tauri verb (argv past the `[node, tauri.js]` prefix) of each recorded spawn. */
   const spawnVerbs = (): Array<readonly string[]> => spawnCalls.map(argv => argv.slice(2));
+
+  it("R4-6: the plugin's default seams in this file are fakes over a temp cache root, with no git (bug: an integration build writes into the real cache while another session builds there)", () => {
+    const { cacheRoot, fs } = realBuildSeams({} as BuildContext).sharedTarget;
+
+    expect(cacheRoot?.startsWith(tmpdir())).toBe(true);
+    expect(cacheRoot?.startsWith(homedir())).toBe(false);
+    expect(fs.hasEntry(path.join(process.cwd(), ".git"))).toBe(false);
+  });
 
   describe("run", () => {
     it("emits the exact ordered event sequence and copies fixture artifacts to dist-native/<target>/", async () => {

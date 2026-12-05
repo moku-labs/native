@@ -1,7 +1,8 @@
 /**
  * @file build plugin — the lock around everything that touches the shared Rust cache. One
  * build at a time per game: an atomic `mkdir` makes the lock, `owner.json` (written exclusively,
- * with a random nonce) names the holder, and a lock whose holder is gone is removed only under a
+ * with a random nonce and the holder's process start time) names the holder, and a lock whose
+ * holder is gone (dead or reused pid, past twelve hours) is removed only under a
  * second lock, `build.lock.takeover`, and only while it still holds exactly the owner judged
  * stale. No live lock is ever moved or removed by anyone but its owner; `build.lock` is never
  * renamed.
@@ -21,6 +22,15 @@ const TAKEOVER_SUFFIX = ".takeover";
 const STALE_AFTER_MS = 12 * 60 * 60 * 1000;
 
 /**
+ * How far a live pid's process start may be from the one the lock recorded and still be the
+ * same process (`ps` reports whole seconds).
+ */
+const START_TOLERANCE_MS = 5000;
+
+/** The longest a build waits for the lock before it gives up and names the lock to delete. */
+export const LOCK_WAIT_LIMIT_MS = 60 * 60 * 1000;
+
+/**
  * A lock directory without a readable owner is given this long to get its `owner.json`; a
  * takeover directory this old belongs to a taker that died mid-takeover.
  */
@@ -34,6 +44,12 @@ export type LockOwner = {
   projectDir: string;
   /** The wall-clock time the holder acquired the lock, in epoch milliseconds. */
   startedAt: number;
+  /**
+   * When the holder's process started, in epoch milliseconds. A live pid whose process started
+   * more than 5 s off this was reused by another program. Absent when it could not be told, and
+   * in a record of an older build, which then counts as alive while its pid is.
+   */
+  processStartedAt?: number;
   /**
    * Random hex, new for every acquire: the holder's identity. Two acquires of one process in the
    * same millisecond share pid and start time, never the nonce. Absent in a record of another
@@ -111,11 +127,15 @@ export function errorCode(error: unknown): string | undefined {
  */
 function toOwner(value: unknown): LockOwner | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { pid, hostname, projectDir, startedAt, nonce } = value as Record<string, unknown>;
+  const { pid, hostname, projectDir, startedAt, nonce, processStartedAt } = value as Record<
+    string,
+    unknown
+  >;
   if (typeof pid !== "number" || typeof startedAt !== "number") return undefined;
   if (typeof hostname !== "string" || typeof projectDir !== "string") return undefined;
   const owner: LockOwner = { pid, hostname, projectDir, startedAt };
   if (typeof nonce === "string") owner.nonce = nonce;
+  if (typeof processStartedAt === "number") owner.processStartedAt = processStartedAt;
   return owner;
 }
 
@@ -179,13 +199,35 @@ async function ageOf(directory: string, seams: SharedTargetSeams): Promise<numbe
 }
 
 /**
- * Judges whether the holder of a lock is gone: its process is dead (same host only — a pid on
- * another machine says nothing), it is older than twelve hours, or it never wrote an owner and
- * the directory is older than the grace minute.
+ * Tells whether a live pid still runs the process that took the lock: its start time must lie
+ * within a few seconds of the recorded one. A record without a start time (an older build) or a
+ * start that cannot be told counts as the same process — a wrong "reused" would take a live
+ * build's lock.
+ *
+ * @param owner - The owner read from `owner.json`.
+ * @param seams - The process table.
+ * @returns Whether the pid was reused by another program.
+ * @example
+ * ```ts
+ * await isReusedPid({ ...owner, processStartedAt: 1_700_000_000_000 }, seams); // true when ps says 1_700_000_060_000
+ * ```
+ */
+async function isReusedPid(owner: LockOwner, seams: SharedTargetSeams): Promise<boolean> {
+  if (owner.processStartedAt === undefined) return false;
+  const actual = await seams.processStartedAt(owner.pid);
+  if (actual === undefined) return false;
+  return Math.abs(actual - owner.processStartedAt) > START_TOLERANCE_MS;
+}
+
+/**
+ * Judges whether the holder of a lock is gone: its process is dead, its pid now runs another
+ * process (the start time differs from the recorded one), it is older than twelve hours, or it
+ * never wrote an owner and the directory is older than the grace minute. The host name is not
+ * compared: the cache is always local, and macOS renames the host with the network.
  *
  * @param lockDirectory - The lock directory.
  * @param owner - The owner read from it, if any.
- * @param seams - The clock, process table and host name.
+ * @param seams - The clock and process table.
  * @returns `"stale"`, `"held"`, or `"gone"` when the lock directory no longer exists.
  * @example
  * ```ts
@@ -198,8 +240,9 @@ async function judgeLock(
   seams: SharedTargetSeams
 ): Promise<"stale" | "held" | "gone"> {
   if (owner !== undefined) {
-    if (owner.hostname === seams.hostname() && !seams.isAlive(owner.pid)) return "stale";
-    return seams.now() - owner.startedAt > STALE_AFTER_MS ? "stale" : "held";
+    if (seams.now() - owner.startedAt > STALE_AFTER_MS) return "stale";
+    if (!seams.isAlive(owner.pid)) return "stale";
+    return (await isReusedPid(owner, seams)) ? "stale" : "held";
   }
 
   const age = await ageOf(lockDirectory, seams);
@@ -280,9 +323,37 @@ async function claimTakeover(
 }
 
 /**
+ * Tells whether the lock seen under the takeover lock is still the one judged stale: the same
+ * `owner.json`, byte for byte. A lock judged without an owner must, besides, still be older than
+ * the grace minute — an ownerless lock that is young again was re-created by a new acquirer
+ * between its `mkdir` and its `owner.json` write, and is not the dead one.
+ *
+ * @param lockDirectory - The lock directory.
+ * @param judged - The owner reading that was judged stale.
+ * @param seams - The clock.
+ * @returns Whether the lock may be removed.
+ * @example
+ * ```ts
+ * await isStillJudged("/cache/game-1/build.lock", { text: undefined, owner: undefined }, seams); // false for a lock made 2 s ago
+ * ```
+ */
+async function isStillJudged(
+  lockDirectory: string,
+  judged: OwnerReading,
+  seams: SharedTargetSeams
+): Promise<boolean> {
+  const current = await readOwner(lockDirectory);
+  if (current.text !== judged.text) return false;
+  if (judged.owner !== undefined) return true;
+  const age = await ageOf(lockDirectory, seams);
+  return age !== undefined && age > GRACE_MS;
+}
+
+/**
  * Takes over a lock judged stale, serialised by the takeover lock: holding it, re-read
  * `owner.json` and remove `build.lock` only when it still holds exactly the record judged stale
- * (byte for byte, or missing both times). A fresh lock that slipped in meanwhile is left alone.
+ * (byte for byte, or missing both times — and then still past the grace minute). A fresh lock
+ * that slipped in meanwhile is left alone, and the taker goes back to the loop, where it waits.
  *
  * @param lockDirectory - The lock directory.
  * @param judged - The owner reading that was judged stale.
@@ -307,8 +378,9 @@ async function takeOver(
 
   try {
     await probe("reread");
-    const current = await readOwner(lockDirectory);
-    if (current.text === judged.text) await rm(lockDirectory, { recursive: true, force: true });
+    if (await isStillJudged(lockDirectory, judged, seams)) {
+      await rm(lockDirectory, { recursive: true, force: true });
+    }
   } finally {
     await rm(takeoverDirectory, { recursive: true, force: true });
   }
@@ -329,6 +401,28 @@ async function takeOver(
 function waitMessage(lockDirectory: string, owner: LockOwner | undefined): string {
   if (owner === undefined) return `waiting for another build (lock ${lockDirectory})`;
   return `waiting for the build in ${owner.projectDir} (pid ${owner.pid})`;
+}
+
+/**
+ * Builds the error of a wait that ran out: who holds the lock, and what to delete when nobody
+ * really does.
+ *
+ * @param lockDirectory - The lock directory.
+ * @param owner - The last holder seen, when one could be read.
+ * @returns A formatted `[native] ...` error.
+ * @example
+ * ```ts
+ * throw waitLimitError("/cache/game-1/build.lock", owner);
+ * // [native] Waited 60 min for the shared Rust cache, held by copy "/games/a" (pid 777).
+ * //   If no build is running, delete "/cache/game-1/build.lock" and build again.
+ * ```
+ */
+function waitLimitError(lockDirectory: string, owner: LockOwner | undefined): Error {
+  const copy = owner?.projectDir ?? "unknown";
+  const pid = owner === undefined ? "unknown" : String(owner.pid);
+  return new Error(
+    `[native] Waited ${LOCK_WAIT_LIMIT_MS / 60_000} min for the shared Rust cache, held by copy "${copy}" (pid ${pid}).\n  If no build is running, delete "${lockDirectory}" and build again.`
+  );
 }
 
 /**
@@ -394,15 +488,58 @@ async function nextMove(
 }
 
 /**
- * Takes the build lock, waiting for as long as another live build holds it. Waiting is
- * announced once per distinct holder through `onWait`; there is no timeout — a build that
- * outlives its holder simply proceeds the moment the lock is released or its holder is found
- * dead. Nothing is installed to release the lock on Ctrl-C: the next build sees the dead pid
- * and takes it.
+ * Builds the owner record an acquirer writes: its pid, host, project, the time it began to
+ * acquire (the wait limit counts from it), a fresh nonce and its process start time when `ps`
+ * can tell it.
+ *
+ * @param seams - The process table, clock and host name.
+ * @param projectDirectory - The acquirer's real project directory.
+ * @returns The record.
+ * @example
+ * ```ts
+ * await ownRecord(seams, "/games/b"); // { pid: 4242, hostname: "mac", projectDir: "/games/b", startedAt: ..., nonce: "9f..." }
+ * ```
+ */
+async function ownRecord(seams: SharedTargetSeams, projectDirectory: string): Promise<LockOwner> {
+  const ours: LockOwner = {
+    pid: seams.pid,
+    hostname: seams.hostname(),
+    projectDir: projectDirectory,
+    startedAt: seams.now(),
+    nonce: randomBytes(8).toString("hex")
+  };
+  const processStartedAt = await seams.processStartedAt(seams.pid);
+  if (processStartedAt !== undefined) ours.processStartedAt = processStartedAt;
+  return ours;
+}
+
+/**
+ * Names a holder for "announce once per holder".
+ *
+ * @param owner - The holder, when it could be read.
+ * @returns A key that differs for every acquire of every build.
+ * @example
+ * ```ts
+ * holderKey(undefined); // "ownerless"
+ * ```
+ */
+function holderKey(owner: LockOwner | undefined): string {
+  return owner === undefined ? "ownerless" : `${owner.pid}:${owner.startedAt}:${owner.nonce}`;
+}
+
+/**
+ * Takes the build lock, waiting while another live build holds it. Waiting is announced once
+ * per distinct holder through `onWait`; the build proceeds the moment the lock is released or
+ * its holder is found gone (dead pid, reused pid, past twelve hours). After
+ * {@link LOCK_WAIT_LIMIT_MS} of waiting it gives up with an error naming the holder and the lock
+ * directory to delete. Nothing is installed to release the lock on Ctrl-C: the next build sees
+ * the dead pid and takes it.
  *
  * @param input - The lock path, the acquirer's project directory, the seams and the wait notice.
  * @returns The held lock.
- * @throws {Error} A filesystem failure other than contention (permissions, a read-only cache).
+ * @throws {Error} `[native] Waited 60 min for the shared Rust cache, held by copy "<dir>" (pid N).`
+ *   past the wait limit; a filesystem failure other than contention (permissions, a read-only
+ *   cache).
  * @example
  * ```ts
  * const lock = await acquireBuildLock({
@@ -422,14 +559,9 @@ async function nextMove(
 export async function acquireBuildLock(input: AcquireInput): Promise<BuildLock> {
   const { lockDirectory, projectDir, seams, onWait } = input;
   const probe: Probe = input.probe ?? (async () => {});
-  const ours: LockOwner = {
-    pid: seams.pid,
-    hostname: seams.hostname(),
-    projectDir,
-    startedAt: seams.now(),
-    nonce: randomBytes(8).toString("hex")
-  };
+  const ours = await ownRecord(seams, projectDir);
   const announced = new Set<string>();
+  let lastHolder: LockOwner | undefined;
   await mkdir(path.dirname(lockDirectory), { recursive: true });
 
   for (;;) {
@@ -442,13 +574,15 @@ export async function acquireBuildLock(input: AcquireInput): Promise<BuildLock> 
 
     if (next.move === "wait") {
       // Held by a live build: say so once per holder, then look again.
-      const { owner } = next;
-      const holder =
-        owner === undefined ? "ownerless" : `${owner.pid}:${owner.startedAt}:${owner.nonce}`;
+      lastHolder = next.owner;
+      const holder = holderKey(next.owner);
       if (!announced.has(holder)) {
         announced.add(holder);
-        onWait(waitMessage(lockDirectory, owner));
+        onWait(waitMessage(lockDirectory, next.owner));
       }
+    }
+    if (seams.now() - ours.startedAt > LOCK_WAIT_LIMIT_MS) {
+      throw waitLimitError(lockDirectory, lastHolder);
     }
     await seams.sleep(seams.pollMs);
   }

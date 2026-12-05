@@ -1,12 +1,29 @@
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { realBuildSeams } from "../../seams";
+import { parseProcessStart, realBuildSeams } from "../../seams";
 import type { BuildContext } from "../../types";
 
 /** A context whose env is a spy: seams only ever read `ctx.env`. */
 function ctxWithEnv(get: (key: string) => string | undefined): BuildContext {
   return { env: { get } } as unknown as BuildContext;
 }
+
+describe("parseProcessStart (R4-1: ps -o lstart=, read in UTC)", () => {
+  it.each([
+    ["Sat Dec  5 18:02:45 2026\n", Date.UTC(2026, 11, 5, 18, 2, 45)],
+    ["Mon Jan 12 07:00:09 2026", Date.UTC(2026, 0, 12, 7, 0, 9)]
+  ])("%j → its epoch milliseconds (bug: a misread month or day calls a live pid reused)", (text, expected) => {
+    expect(parseProcessStart(text)).toBe(expected);
+  });
+
+  it.each([
+    "",
+    "garbage",
+    "Sam Dez  5 18:02:45 2026"
+  ])("%j → undefined (bug: a localised or empty answer is read as a start time)", text => {
+    expect(parseProcessStart(text)).toBeUndefined();
+  });
+});
 
 describe("realBuildSeams (B8)", () => {
   it("reads ctx.env only when the cache root is asked for (bug: every desktop build touches the environment)", () => {
@@ -52,6 +69,22 @@ describe("realBuildSeams (B8)", () => {
     } finally {
       kill.mockRestore();
     }
+  });
+
+  it("processStartedAt: this process's start, read from ps, within a few seconds of what node knows (bug: a misread start makes every live lock look reused, and it is taken)", async () => {
+    const { processStartedAt } = realBuildSeams(ctxWithEnv(() => undefined)).sharedTarget;
+    const known = Date.now() - process.uptime() * 1000;
+
+    const started = await processStartedAt(process.pid);
+
+    expect(started).toBeDefined();
+    expect(Math.abs((started ?? 0) - known)).toBeLessThan(5000);
+  });
+
+  it("processStartedAt: a pid that does not exist → undefined, never a throw", async () => {
+    const { processStartedAt } = realBuildSeams(ctxWithEnv(() => undefined)).sharedTarget;
+
+    await expect(processStartedAt(2_147_483_000)).resolves.toBeUndefined();
   });
 
   it("carries this process's pid, the 2 s poll, a real clock, the host name and a working sleep", async () => {

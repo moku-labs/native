@@ -4,6 +4,7 @@
  * touches comes through {@link BuildSeams}, so its tests pass fakes and never the real
  * `~/Library/Caches`.
  */
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -140,12 +141,85 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** The month abbreviations `ps` prints under the C locale, in calendar order. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `ps -o lstart=` under the C locale: `Sat Dec  5 18:02:45 2026`. */
+const LSTART_PATTERN =
+  /^[A-Z][a-z]{2}\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/;
+
+/** How long a `ps` probe may take before it counts as "cannot tell". */
+const PS_TIMEOUT_MS = 5000;
+
+/**
+ * `ps` by its fixed path, never looked up on `PATH`: `/bin/ps` on macOS and on Linux (where
+ * `/bin` is `/usr/bin` on merged systems). Missing → "cannot tell", the safe answer.
+ */
+const PS_PATH = "/bin/ps";
+
+/**
+ * Reads the start time `ps -o lstart=` prints, run with `TZ=UTC` and `LC_ALL=C`.
+ *
+ * @param text - The `ps` output.
+ * @returns The start in epoch milliseconds, or `undefined` for anything else.
+ * @example
+ * ```ts
+ * parseProcessStart("Sat Dec  5 18:02:45 2026\n"); // Date.UTC(2026, 11, 5, 18, 2, 45)
+ * ```
+ */
+export function parseProcessStart(text: string): number | undefined {
+  const match = LSTART_PATTERN.exec(text.trim());
+  if (match === null) return undefined;
+  const [, month = "", day, hours, minutes, seconds, year] = match;
+  const monthIndex = MONTHS.indexOf(month);
+  if (monthIndex === -1) return undefined;
+  return Date.UTC(
+    Number(year),
+    monthIndex,
+    Number(day),
+    Number(hours),
+    Number(minutes),
+    Number(seconds)
+  );
+}
+
+/**
+ * Asks `ps` when a process started. The child gets only `TZ=UTC` and `LC_ALL=C`, so the answer
+ * is English and in UTC whatever the person's shell says; any failure (no such pid, no `ps`, a
+ * timeout, an unreadable answer) is "cannot tell".
+ *
+ * @param pid - The process id.
+ * @returns The start in epoch milliseconds, or `undefined`.
+ * @example
+ * ```ts
+ * await processStartedAtByPs(process.pid); // 1796490166000
+ * ```
+ */
+function processStartedAtByPs(pid: number): Promise<number | undefined> {
+  return new Promise(resolve => {
+    execFile(
+      PS_PATH,
+      ["-o", "lstart=", "-p", String(pid)],
+      { env: { TZ: "UTC", LC_ALL: "C" }, timeout: PS_TIMEOUT_MS, encoding: "utf8" },
+      (error, stdout) => {
+        resolve(error === null ? parseProcessStart(stdout) : undefined);
+      }
+    );
+  });
+}
+
 /**
  * Builds the real seams of one build context. The cache root reads `ctx.env` on use, not here,
  * so a build that never reaches the ios/android path never touches the environment.
  *
  * @param ctx - The build pipeline's domain context (its `env` carries `XDG_CACHE_HOME`).
  * @returns The seams over the real filesystem, process table, clock and host.
+ * @example
+ * ```ts
+ * // What the plugin wiring passes by default; a test passes fakes over a temp cache root instead.
+ * const api = createBuildApi(ctx, { project, tauri }, realBuildSeams(ctx));
+ * await api.run({ target: "android" }); // compiles into ~/Library/Caches/moku-native/<game>/...
+ * ```
  */
 export function realBuildSeams(ctx: BuildContext): BuildSeams {
   const home = os.homedir();
@@ -162,6 +236,7 @@ export function realBuildSeams(ctx: BuildContext): BuildSeams {
       home,
       fs: realGitProbe,
       isAlive: isProcessAlive,
+      processStartedAt: processStartedAtByPs,
       now: Date.now,
       sleep: delay,
       hostname: os.hostname,

@@ -4,6 +4,7 @@
  * `cargoClean` and whose `tauri build` only writes the directories cargo would. No Rust, no real
  * cache root.
  */
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -128,6 +129,7 @@ export function createSeams(sandbox: Sandbox, overrides: SeamOverrides = {}): Bu
       home: sandbox.home,
       fs: realGitProbe,
       isAlive: () => true,
+      processStartedAt: async () => undefined,
       now: () => Date.now(),
       sleep: async () => {},
       hostname: () => "test-host",
@@ -149,6 +151,19 @@ export function cacheDirOf(sandbox: Sandbox, projectDir: string): string {
   const game = gameOf(projectDir, realGitProbe, sandbox.home);
   if (game === undefined) throw new Error("fixture: no game key");
   return path.join(sandbox.cacheRoot, game.key);
+}
+
+/**
+ * Computes the directory of one toolchain inside a game's cache, the way the build does:
+ * `<cacheDir>/toolchains/<first 12 hex of sha256 of the rustc -V line>`.
+ *
+ * @param cacheDir - The game's cache directory.
+ * @param rustc - The `rustc -V` line (default: the fixture's toolchain).
+ * @returns The toolchain directory.
+ */
+export function toolchainDirOf(cacheDir: string, rustc: string = RUSTC): string {
+  const key = createHash("sha256").update(rustc).digest("hex").slice(0, 12);
+  return path.join(cacheDir, "toolchains", key);
 }
 
 /** The recorded cargo and tauri calls of a harness. */

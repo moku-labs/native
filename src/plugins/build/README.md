@@ -77,50 +77,80 @@ The directory reaches cargo as `CARGO_TARGET_DIR` in the env of the one `tauri b
 (next to `MOKU_NATIVE_PROFILE`). Desktop targets, `prepare`, `dev`, `gen/`, collect, `project.clean`
 and every config field stay as they were; there is no flag and no event.
 
-- **Where.** `<cacheRoot>/<slug>-<hash>/target`. The cache root is `~/Library/Caches/moku-native` on
-  macOS and `$XDG_CACHE_HOME/moku-native` (when set and absolute) or `~/.cache/moku-native` on Linux;
-  other platforms have none. The key is the git **common directory** of the repository above
-  `projectDir`: `slug` is its folder's name (`memory_missing` → `memory-missing`), `hash` the first
-  12 hex of the SHA-256 of its real path. Two worktrees of one repository (a `.git` file with
-  `gitdir:` and a relative or absolute `commondir`) get the same key; two repositories never do.
-  The walk goes up from `projectDir` and stops before `$HOME`. No `.git` → no shared cache.
-- **When.** Only `ios`/`android`, only with `CARGO_TARGET_DIR` unset or empty in the environment (set
-  it to opt out — a person's own target wins), only where a cache root exists, only with a key.
+- **Where.** `<cacheRoot>/<slug>-<hash>/toolchains/<rustc key>/target`. The cache root is
+  `~/Library/Caches/moku-native` on macOS and `$XDG_CACHE_HOME/moku-native` (when set and absolute) or
+  `~/.cache/moku-native` on Linux; other platforms have none. The game key is the git **common
+  directory** of the repository above `projectDir`: `slug` is its folder's name (`memory_missing` →
+  `memory-missing`), `hash` the first 12 hex of the SHA-256 of its real path. Two worktrees of one
+  repository (a `.git` file with `gitdir:` and a relative or absolute `commondir`) get the same key; two
+  repositories never do. The walk goes up from `projectDir` and stops before `$HOME`. No `.git` → no
+  shared cache. The `rustc key` is the first 12 hex of the SHA-256 of the `rustc -V` line (`unknown`
+  when `rustc` cannot be probed): copies with different `rust-toolchain.toml` files build side by side
+  and never wipe each other. The lock and the shared `Cargo.lock` stay one per game, in `<cacheDir>`.
+- **When — and the three opt-outs.** Only `ios`/`android`, only where a cache root exists, only with a
+  key, and only when the person chose no target directory of their own. Any one of these opts out, and
+  the copy builds into its own `src-tauri/target` as before:
+  1. `CARGO_TARGET_DIR` set and non-empty in the environment;
+  2. `CARGO_BUILD_TARGET_DIR` set and non-empty;
+  3. `[build] target-dir` (or the dotted `build.target-dir`) in a cargo config file: `.cargo/config.toml`
+     or `.cargo/config` in `<projectDir>/src-tauri` or any directory above it, or `config.toml` /
+     `config` in `$CARGO_HOME` (`~/.cargo` when unset). A small line scan, not a TOML parser;
+     unreadable files are skipped.
+
   Otherwise the build is exactly as before: env holds only `MOKU_NATIVE_PROFILE`, no lock, no stamp, no
-  extra spawn. The decision is logged once (`build:shared-target` at info, `:off` with a reason at debug).
+  extra spawn. The decision is logged once: `build:shared-target` at info with `{ cacheDir }` when used,
+  or with `{ fallback }` naming the opt-out (`CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
+  `target-dir in <file>`); `:off` with a reason at debug for desktop, platform and no git.
 - **Lock.** `<cacheDir>/build.lock` is made by an atomic `mkdir`; its `owner.json` (pid, host, project,
-  start time and a random `nonce` per acquire) is written exclusively (`wx`) and re-read: a write that
-  finds an `owner.json` already there or the directory gone, or a re-read that is not our nonce, is
-  contention and goes back to the loop, never an error and never an overwrite. A loop turn that finds
-  our own nonce in `owner.json` holds the lock (a build never waits on itself). The lock is held around
-  the stamp, the `Cargo.lock` seed, the owner clean, the build and the built-tree checks, and released
-  in `finally` only while `owner.json` still carries our nonce; a release that throws is a warn and
-  never replaces the build's own error. A lock is stale when its pid is dead on the same host, when it
-  is older than 12 hours, or when it never got an owner and is older than 60 seconds. A stale lock is
-  taken under a second lock, `build.lock.takeover` (atomic `mkdir`; busy → wait one poll; one older than
-  60 seconds is a dead taker's and is removed first): holding it, the taker re-reads `owner.json` and
-  removes `build.lock` only if it is still exactly the owner judged stale, then frees the takeover lock
-  and retries. `build.lock` is never renamed, and no live lock is moved or removed by anyone but its
-  owner. A build that waits says `waiting for the build in <dir> (pid N)` (or `waiting for another
-  build (lock <path>)`) once per distinct holder, as compile `progress` and at info; the wait counts in
-  the compile duration and has no timeout. Ctrl-C leaves the lock; the next build finds the dead pid and
-  takes it. Before the lock, the real path of `<cacheDir>` must be strictly inside the cache root, so a
-  `<key>` symlinked elsewhere gets nothing written into it.
+  acquire time, the holder's process start time and a random `nonce` per acquire) is written
+  exclusively (`wx`) and re-read: a write that finds an `owner.json` already there or the directory
+  gone, or a re-read that is not our nonce, is contention and goes back to the loop, never an error and
+  never an overwrite. A loop turn that finds our own nonce in `owner.json` holds the lock (a build never
+  waits on itself). The lock is held around the toolchain stamp, the pruning, the `Cargo.lock` seed,
+  the owner clean, the build and the built-tree checks, and released in `finally` only while
+  `owner.json` still carries our nonce; a release that throws is a warn and never replaces the build's
+  own error. A lock is stale when its pid is dead (the host name is not compared: the cache is always
+  local, and macOS renames the host with the network); when its pid is alive but runs another process
+  — `ps -o lstart=` says it started more than 5 seconds off the start recorded in `owner.json` (a start
+  that cannot be read, or an older `owner.json` without one, counts as the same process); when it is
+  older than 12 hours; or when it never got an owner and is older than 60 seconds. A stale lock is taken
+  under a second lock, `build.lock.takeover` (atomic `mkdir`; busy → wait one poll; one older than 60
+  seconds is a dead taker's and is removed first): holding it, the taker re-reads `owner.json` and
+  removes `build.lock` only if it is still exactly the owner judged stale — and, for a lock judged
+  without an owner, only if the lock directory is still older than 60 seconds (a fresh one belongs to a
+  new acquirer between its `mkdir` and its `owner.json`) — then frees the takeover lock and retries.
+  `build.lock` is never renamed, and no live lock is moved or removed by anyone but its owner. A build
+  that waits says `waiting for the build in <dir> (pid N)` (or `waiting for another build (lock
+  <path>)`) once per distinct holder, as compile `progress` and at info; the wait counts in the compile
+  duration. After 60 minutes of waiting the build fails with `[native] Waited 60 min for the shared Rust
+  cache, held by copy "<dir>" (pid N).` and names the lock directory to delete if no build is running.
+  Ctrl-C leaves the lock; the next build finds the dead pid and takes it. Before the lock, the real path
+  of `<cacheDir>` must be strictly inside the cache root, so a `<key>` symlinked elsewhere gets nothing
+  written into it.
 - **Owner rule.** Cargo names a path package by its path relative to the workspace root, which is the
   same in every copy, so the copies share one slot for their own crates (the app, with the page embedded
   by `generate_context!`, and `tauri-plugin-moku-shell`, with its `include_str!` script) and file times
-  could pass one copy's output off as fresh for another. `<cacheDir>/owners.json` records which copy
-  built each local package last (`project.getLocalCrates()` names them). Before a build, the packages
-  whose owner is another copy are `cargo clean -p`-ed through `tauri.cargoClean`, for the host and for
-  every triple directory in the cache; then this copy becomes their owner, written before `tauri build`
-  so a failed build still makes the next copy clean. Packages this build does not have keep their owner.
-  A repeat build in the same copy cleans nothing; the first build into an empty cache cleans nothing.
-  Before the first `cargo clean`, `<target>/CACHEDIR.TAG` is written when missing (cargo refuses to clean a directory without it); an existing tag is never overwritten.
-- **Reset.** `<cacheDir>/cache.json` holds `rustc -V`. A different `rustc` (or another stamp format)
-  removes `target/` and `owners.json` and reports `shared Rust cache reset (toolchain changed)`. A
-  `rustc` that cannot be probed leaves the stamp alone. The removal is guarded: the target must really
-  sit inside the cache root (`project.resolveDerivedPath`), else `[native] Refusing to reset the shared
-  Rust cache at "<path>".` — a `<key>` that is a symlink elsewhere is never wiped.
+  could pass one copy's output off as fresh for another. `owners.json` in the toolchain directory
+  records which copy built each local package last (`project.getLocalCrates()` names them). Before a
+  build, the packages whose owner is another copy are `cargo clean -p`-ed through `tauri.cargoClean`,
+  for the host and for every triple directory in the target; then this copy becomes their owner,
+  written before `tauri build` so a failed build still makes the next copy clean. Packages this build
+  does not have keep their owner. A repeat build in the same copy cleans nothing; the first build into
+  an empty cache cleans nothing. Before the first `cargo clean`, `<target>/CACHEDIR.TAG` is written when
+  missing (cargo refuses to clean a directory without it); an existing tag is never overwritten.
+- **Stamp, pruning and reset.** `cache.json` in the toolchain directory holds
+  `{ format, rustc, lastUsed }`; every build refreshes `lastUsed`. Under the lock, sibling toolchain
+  directories whose `lastUsed` is more than 14 days old are removed — only entries that really sit
+  inside `<cacheDir>/toolchains` (a symlink to elsewhere is left alone) and that carry a stamp. A stamp
+  of another `rustc` or format inside one toolchain directory (a safety net: the key already names the
+  toolchain) removes its `target/` and `owners.json` and reports `shared Rust cache reset (toolchain
+  changed)`. A `rustc` that cannot be probed checks nothing and builds under `toolchains/unknown`.
+  Every removal is guarded: the directory must really sit inside the cache root
+  (`project.resolveDerivedPath`), else `[native] Refusing to reset the shared Rust cache at "<path>".`
+- **Older caches.** A `<cacheDir>/target` from before the toolchain key is migrated once: stamped with
+  the current `rustc`, it is moved with its `owners.json` and `cache.json` into
+  `toolchains/<rustc key>/`; stamped with another `rustc`, it is removed (with the reset message). With
+  a `rustc` that cannot be probed it is left alone.
 - **Cargo.lock.** A copy with no `src-tauri/Cargo.lock` starts from `<cacheDir>/Cargo.lock` — seeded
   before the owner clean, since `cargo clean -p` would write a freshly resolved lock first; after a
   successful build the copy's lock is saved there. A copy that has its own keeps it. Both are plain
@@ -129,8 +159,10 @@ and every config field stay as they were; there is no flag and no event.
   starts cold. `project.clean` does not touch it. A leftover `<projectDir>/src-tauri/target` from older
   builds is no longer used for phone builds and is not removed.
 - **Seams.** `createBuildApi(ctx, deps, seams = realBuildSeams(ctx))` — the cache root (read from
-  `ctx.env` and `os.homedir()` on use), the git probe, process liveness, clock and sleep. The plugin
-  wiring passes none; tests pass fakes.
+  `ctx.env` and `os.homedir()` on use), the git probe, process liveness, the process start time
+  (`/bin/ps -o lstart=` under `TZ=UTC`, `LC_ALL=C`), clock and sleep. The plugin wiring passes none;
+  tests pass fakes, and the test files that build without passing seams mock `realBuildSeams` with
+  fakes over a temp cache root, so no test reaches the real cache.
 
 ## Events
 
@@ -189,5 +221,6 @@ artifact context).
   (`bundleRoot()` + `bundlePatterns()` + `collectArtifacts()` — pure locate/copy over a
   `BundleLayout` it is handed), `api.ts` (`prepare`/`run`/`runAll` composition), `types.ts`
   (`BuildDeps` — the exact `project`/`tauri` slices the pipeline calls), `shared-target.ts` (the
-  shared Rust cache: decision, game key, stamp, owner map, `Cargo.lock`), `build-lock.ts` (the lock
-  around it) and `seams.ts` (the impure parts of both).
+  shared Rust cache: decision, game key, toolchain directories, stamp, pruning, legacy migration, owner
+  map, `Cargo.lock`), `cargo-config.ts` (the `[build] target-dir` opt-out scan), `build-lock.ts` (the
+  lock around it) and `seams.ts` (the impure parts of all three).

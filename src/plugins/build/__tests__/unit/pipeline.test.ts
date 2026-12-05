@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -24,6 +24,7 @@ import { bundleRoot, collectArtifacts } from "../../collect";
 import { runCompileAndBundle } from "../../compile";
 import { ICON_SOURCE_STAMP_FILE, runIcons } from "../../icons";
 import { runCodegen, runPipeline, runPrepare, runScaffold } from "../../pipeline";
+import { realBuildSeams } from "../../seams";
 import type { BuildContext, BuildDeps } from "../../types";
 import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
 
@@ -31,6 +32,14 @@ import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-f
 vi.mock(import("../../collect"), async importOriginal => {
   const actual = await importOriginal();
   return { ...actual, collectArtifacts: vi.fn(actual.collectArtifacts) };
+});
+
+// R4-6: every build of this file that passes no seams gets fakes (temp cache root, no git), never
+// the real ~/Library/Caches/moku-native. Tests of the cache itself pass `createSeams(sandbox)`.
+vi.mock(import("../../seams"), async importOriginal => {
+  const actual = await importOriginal();
+  const { fakeBuildSeams } = await import("../fake-seams");
+  return { ...actual, realBuildSeams: fakeBuildSeams };
 });
 
 /** The resolved runner pair the tauri mock hands to `project.patchMobile`. */
@@ -1187,6 +1196,18 @@ describe("debug and dev profiles (A26, F133)", () => {
   });
 });
 
+describe("the default seams of this file (R4-6)", () => {
+  it("createBuildApi and runCompileAndBundle without seams get fakes: a temp cache root and no git (bug: a test build writes into the real ~/Library/Caches/moku-native while another session builds there)", () => {
+    const { ctx } = createMocks();
+
+    const { cacheRoot, fs } = realBuildSeams(ctx).sharedTarget;
+
+    expect(cacheRoot?.startsWith(tmpdir())).toBe(true);
+    expect(cacheRoot?.startsWith(homedir())).toBe(false);
+    expect(fs.hasEntry(path.join(process.cwd(), ".git"))).toBe(false);
+  });
+});
+
 describe("the shared Rust cache through createBuildApi (B8)", () => {
   let projectDir: string;
   let outDir: string;
@@ -1227,7 +1248,12 @@ describe("the shared Rust cache through createBuildApi (B8)", () => {
       expect.objectContaining({
         env: {
           MOKU_NATIVE_PROFILE: "store",
-          CARGO_TARGET_DIR: path.join(cacheDirOf(sandbox, projectDir), "target")
+          CARGO_TARGET_DIR: path.join(
+            cacheDirOf(sandbox, projectDir),
+            "toolchains",
+            "unknown",
+            "target"
+          )
         }
       })
     );
@@ -1241,7 +1267,12 @@ describe("the shared Rust cache through createBuildApi (B8)", () => {
     expect(tauri.build).toHaveBeenCalledWith(
       expect.objectContaining({
         env: expect.objectContaining({
-          CARGO_TARGET_DIR: path.join(cacheDirOf(sandbox, projectDir), "target")
+          CARGO_TARGET_DIR: path.join(
+            cacheDirOf(sandbox, projectDir),
+            "toolchains",
+            "unknown",
+            "target"
+          )
         })
       })
     );
