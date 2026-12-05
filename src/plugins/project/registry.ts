@@ -8,10 +8,10 @@ import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types
 /**
  * The ten capability registry rows (the first five spike (a), Tauri 2.9.x
  * source-verified 2026-07-03; `back` and `haptics` against Tauri 2.12.1; `opener` against
- * plugins-workspace v2, 2026-12-05). Six rows are
- * backed by a real official Tauri plugin (crate + npm package + Rust init). `tray` is a
- * core Tauri CARGO FEATURE — it carries no crate, no npm package and no Rust init, only
- * `cargoFeatures: ["tray-icon"]`, and its `confidence: "low"` flags that divergence.
+ * plugins-workspace v2, 2026-12-05). Six rows are backed by a real official Tauri plugin
+ * (crate + npm package + Rust init). `tray` is a core Tauri CARGO FEATURE — it carries no
+ * crate, no npm package and no Rust init, only `cargoFeatures: ["tray-icon"]`, and its
+ * `confidence: "low"` flags that divergence.
  * `back` is core permissions alone: its whole API ships in `@tauri-apps/api/app`.
  * `shell` is the plugin crate this framework generates itself (`generators/shell`), linked
  * by path; its `confidence: "medium"` flags that it is verified on one device only.

@@ -129,6 +129,8 @@ describe("generateCapabilities", () => {
 
   it.each([
     "macos",
+    "windows",
+    "linux",
     "ios",
     "android"
   ] as const)("grants opener's open_url and default url scope on %s (bug: openUrl refused by the ACL)", target => {

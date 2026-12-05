@@ -263,7 +263,7 @@ describe("S09 — doctor warn-only semantics + registry/env consumption", () => 
     expect(crossRepo.status).toBe("warn");
     expect(crossRepo.message).toContain("tauri://localhost");
 
-    // The registry the versions check consumed — 10 rows (8 registry-pinned + the local shell and purchases crates).
+    // The registry the versions check consumed — 10 rows (8 registry rows, 6 with pinned crates, plus the local shell and purchases crates).
     expect(testApp.app.project.getRegistryRows()).toHaveLength(10);
   });
 
