@@ -20,7 +20,8 @@ Android shell also holds the game's still picture from its first frame until the
 first frame, through a generated `MokuLaunch.kt` and two hooks in `MainActivity.kt`; see
 [The Android launch still](#the-android-launch-still). An iOS app's own
 `Info.plist` keys and privacy manifest come from the `ios` config block, and the mobile patch
-pass keeps a kept iOS tree on them.
+pass keeps a kept iOS tree on them. With `app.localizations` both mobile trees also declare
+the app's languages; see [The app's languages](#the-apps-languages).
 
 Two additions reach past packaging. The `shell` capability generates a small Tauri plugin
 crate, `tauri-plugin-moku-shell`, that installs the page contract
@@ -83,6 +84,7 @@ namespaced API slice does.
 | `mobile/runner.ts` | the Xcode / Android-Studio runner-command rewrite |
 | `mobile/xcode-settings.ts` | the iOS entitlements-modification setting (`project.pbxproj` + `project.yml`) |
 | `mobile/ios-project.ts` | the iOS deployment target and privacy manifest (`project.pbxproj` + `project.yml`) |
+| `mobile/localizations.ts` | what `app.localizations` declares in a kept tree: the iOS `Localizations/<tag>.lproj` folders (`project.pbxproj` + `project.yml`, the `Info.plist` restore) and the Android `res/xml/locales_config.xml` with `android:localeConfig` |
 | `mobile/ios-plist.ts` | takes the debug keys out of `<slug>_iOS/Info.plist` outside the debug profile |
 | `mobile/patch.ts` | orchestration only — which patches a platform needs, and in which order |
 
@@ -96,7 +98,7 @@ namespaced API slice does.
 | `src-tauri/src/lib.rs`, `src/main.rs` | `generators/rust.ts` | mobile entry point + one `.plugin(...)` line per capability + the iOS `.setup` hook: the safe area, and the idle timer with `app.keepScreenOn` |
 | `src-tauri/capabilities/default.json` | `generators/capabilities.ts` | `core:default` + every capability permission, scoped to Tauri's platform id (`macOS`, `iOS`, `windows`, `linux`, `android`) |
 | `src-tauri/Entitlements.plist` | `generators/entitlements.ts` | App Store sandbox, only for `signing.apple.appStore` macOS builds with no consumer plist |
-| `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
+| `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `CFBundleDevelopmentRegion` (the first tag) and `CFBundleLocalizations` from `app.localizations`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
 | `placeholder-icon.png` | `icon.ts` | embedded 1024x1024 PNG, written only when `app.icon` is unset |
 | `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`) |
 | `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed (android): the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and its Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
@@ -282,8 +284,8 @@ paints the window and the icon splash, see [The Android window background](#the-
 
 | Platform | Patches |
 |---|---|
-| android | build profile → release signing → main-activity manifest attributes → status bar style → window background → launch still → runner command |
-| ios | Xcode entitlements-modification setting → deployment target → privacy manifest → debug keys out of `Info.plist` (outside the debug profile) → runner command |
+| android | build profile → release signing → main-activity manifest attributes → status bar style → window background → launch still → locale config → runner command |
+| ios | Xcode entitlements-modification setting → deployment target → privacy manifest → language folders → debug keys out of `Info.plist` (outside the debug profile) → runner command |
 
 The profile patches run first, so the store profile cuts its Gradle block out byte for byte
 wherever the signing block sits; see [Build profiles](#build-profiles).
@@ -293,8 +295,8 @@ pass its manifest entries: every capability's `activity-attribute` entries, then
 orientation lock (last, so it wins a clash). It also hands it `app.backgroundColor`, for
 the status bar style, the window background and the still's background, and the resolved
 `app.launch`. The iOS pass gets `ios.privacyManifest`, reads
-the minimum from `signing` and its profile from the `profile` option. A `gen/apple` tree that
-was never initialised reports nothing.
+the minimum from `signing` and its profile from the `profile` option. Both passes get
+`app.localizations`. A `gen/apple` tree that was never initialised reports nothing.
 
 ### The iOS project files
 
@@ -363,6 +365,50 @@ an error instead of a store build that may still carry the key:
 [native] Could not find the value of NSAppTransportSecurity in Info.plist.
   Run clean for ios and build again, or report the Info.plist Tauri generated.
 ```
+
+### The app's languages
+
+`app.localizations` is a list of BCP 47 tags, the development (fallback) language first. It is
+what puts the app under the phone's per-app language setting. Not proved on a device yet: that
+Xcode copies the `.lproj` folder references into the bundle, that aapt accepts the XML in the
+generated tree, and that either OS shows the Language row.
+
+**iOS.** The sidecar carries `CFBundleDevelopmentRegion` (the first tag) and
+`CFBundleLocalizations` (the list); the app's own `ios.infoPlist` keys win. The patch pass
+keeps one folder per tag, `gen/apple/Localizations/<tag>.lproj/InfoPlist.strings` (a comment
+only), and names each folder as a resource of the app target:
+
+| File | Where | What |
+|---|---|---|
+| `project.yml` | after the last entry of the app target's `sources:` | `- path: Localizations/<tag>.lproj` + `type: folder` + `buildPhase: resources` |
+| `project.pbxproj` | right after `/* Begin PBXBuildFile section */` | the build file |
+| `project.pbxproj` | right after `/* Begin PBXFileReference section */` | the folder reference, `lastKnownFileType = folder`, a quoted `path` |
+| `project.pbxproj` | the end of the root group's `children` | the reference |
+| `project.pbxproj` | the end of the Resources phase's `files` | the build file |
+
+Each line sits at the other end of its list from the privacy manifest's, so the two patches
+never swap places. The ids are `4D4F4B554C4F43000000`, then `B` (build file) or `F` (file
+reference), then the tag's index as three hex digits; a pass drops the pbxproj lines with that
+prefix, and the `- path: Localizations/*.lproj` entries of `project.yml`, before it writes.
+All project files are transformed before the first write, so a missing anchor writes nothing.
+A tag that left the list loses its `InfoPlist.strings` and the folders that leaves empty; a
+file with other content is left alone, and nothing is removed recursively.
+
+Unset, a tree an earlier build declared languages in is restored: first `Info.plist`
+(`CFBundleLocalizations` removed, `CFBundleDevelopmentRegion` back to
+`$(DEVELOPMENT_LANGUAGE)`; the sidecar merge writes back what `ios.infoPlist` asks for), then
+the project files, down to their original bytes, and the folders. A tree that never had them
+is not touched and needs no anchor.
+
+**Android.** The pass writes `app/src/main/res/xml/locales_config.xml`, a marker comment and
+one `<locale android:name="<tag>" />` per tag in list order, and sets
+`android:localeConfig="@xml/locales_config"` on `<application>`. Unset, both go, only when the
+file carries the marker; a hand-made file and its attribute stay. With a list, these are
+`[native]` errors, raised before the Android pass writes anything:
+
+- `locales_config.xml` without the marker;
+- an `android:localeConfig` with another value;
+- no `AndroidManifest.xml`, or no `<application>` in it.
 
 ### The Android status bar
 
@@ -967,6 +1013,7 @@ This plugin has no per-plugin config — it reads global config only (`ctx.globa
 | `app.orientation` | not `"portrait"`, `"landscape"` or `"any"` — config arrives as plain JS too |
 | `app.adaptiveIconInset` | not a finite number with `0 < n ≤ 30` |
 | `app.launch` | not an object, or `still`, `still.frame`, `still.rect` or `aspect` not an object; `still.image` not a string, or not a `.png`/`.webp` name (any case); a frame or rect size not finite and `> 0`; `rect.x`/`rect.y` not finite and `>= 0`; the rect reaching past the frame; `aspect` without finite `min >= 0.000001` (a smaller bound prints as `0.000000f`) and `max >= min`; `orientation` not a string, or not `"portrait"`/`"landscape"`; `holdMaxMs` not a whole number in `1…60000`. The image file itself is checked by the patch pass |
+| `app.localizations` | not a non-empty array; an item that is not a string matching `^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$` — it becomes a folder name and XML text; a tag listed twice, case ignored |
 | `web.build` / `web.devCommand` / `web.devUrl` / `web.dist` | missing |
 | `signing.android.keystorePasswordEnv` / `keyPasswordEnv` | not a POSIX env-var NAME — it lands raw inside a Kotlin `System.getenv("…")` |
 | `signing.apple.iosMinimumSystemVersion` | not `MAJOR.MINOR[.PATCH]` — it lands raw in `project.yml` and `project.pbxproj` |

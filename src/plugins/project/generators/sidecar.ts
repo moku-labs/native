@@ -17,6 +17,12 @@ export const LOCAL_NETWORK_USAGE_KEY = "NSLocalNetworkUsageDescription";
 /** The key of App Transport Security, which refuses `ws://` to the editor by default. */
 export const APP_TRANSPORT_SECURITY_KEY = "NSAppTransportSecurity";
 
+/** The key of the language iOS falls back to: the first of `app.localizations`. */
+export const DEVELOPMENT_REGION_KEY = "CFBundleDevelopmentRegion";
+
+/** The key of the languages the app declares: all of `app.localizations`. */
+export const LOCALIZATIONS_KEY = "CFBundleLocalizations";
+
 /** The sentence iOS shows when an iOS debug build first reaches for the editor. */
 const LOCAL_NETWORK_USAGE = "This debug build talks to the editor on your local network.";
 
@@ -91,6 +97,28 @@ function renderPlistValue(value: PlistValue, indent: string): string[] {
 }
 
 /**
+ * Lists the language keys of `app.localizations`: the development region (the first tag) and
+ * every tag. Unset adds neither, and the iOS patch pass restores a kept tree
+ * (`mobile/localizations.ts`).
+ *
+ * @param localizations - `app.localizations`, or undefined when unset.
+ * @returns The two entries, or none.
+ * @example
+ * ```ts
+ * localizationPlist(["en", "ru"]);
+ * // [{ key: "CFBundleDevelopmentRegion", value: "en" }, { key: "CFBundleLocalizations", value: ["en", "ru"] }]
+ * ```
+ */
+function localizationPlist(localizations: readonly string[] | undefined): PlistEntry[] {
+  const developmentRegion = localizations?.[0];
+  if (localizations === undefined || developmentRegion === undefined) return [];
+  return [
+    { key: DEVELOPMENT_REGION_KEY, value: developmentRegion },
+    { key: LOCALIZATIONS_KEY, value: localizations }
+  ];
+}
+
+/**
  * Lists what the debug profile needs to reach the editor from an iPhone: the local-network
  * sentence, and App Transport Security opened for the local network alone. Every other
  * profile adds nothing, and the iOS patch pass takes both keys out of a kept tree again
@@ -114,10 +142,10 @@ function debugPlist(profile: BuildProfile): PlistEntry[] {
 /**
  * Generates the `Info.ios.plist` SIDECAR at the src-tauri root, which Tauri merges into the
  * app's Info.plist on every iOS build. Its entries are every resolved capability's
- * `sidecarPlist`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation
- * lock (`app.orientation`); on a duplicate key the later entry wins, so the app's keys beat a
- * capability, the debug keys beat a game's own in that profile only, and orientation beats
- * them all.
+ * `sidecarPlist`, then the two language keys of `app.localizations`, then `ios.infoPlist`, then
+ * the debug profile's two keys, then the orientation lock (`app.orientation`); on a duplicate
+ * key the later entry wins, so the app's keys beat a capability and the language keys, the debug
+ * keys beat a game's own in that profile only, and orientation beats them all.
  *
  * On iOS the file is ALWAYS written, as an empty `<dict>` when nothing contributes a key:
  * the writer never deletes a file, and a portrait lock left in a stale sidecar would keep
@@ -141,6 +169,7 @@ export function generateSidecar(input: GeneratorInput): Artifact[] {
   const entries = new Map<string, PlistValue>();
   const contributed = [
     ...input.capabilities.flatMap(capability => capability.sidecarPlist),
+    ...localizationPlist(input.global.app.localizations),
     ...Object.entries(input.global.ios?.infoPlist ?? {}).map(([key, value]) => ({ key, value })),
     ...debugPlist(input.profile),
     ...orientationPlist(input.global.app.orientation)

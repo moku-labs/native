@@ -728,6 +728,48 @@ describe("complex tier: project plugin (integration)", () => {
       expect(await readFile(pbxproj, "utf8")).toContain("IPHONEOS_DEPLOYMENT_TARGET = 26.0;");
     });
 
+    it("patchMobile carries app.localizations into both platforms (bug: the config never reaches the patch)", async () => {
+      const { projectYml, pbxproj } = await seedApple();
+      const manifestPath = await seedAndroid(manifestWithMainActivity(""));
+      const framework = createCore(coreConfig, { plugins: [projectPlugin] });
+      const app = framework.createApp({
+        config: {
+          ...validAppConfig,
+          projectDir,
+          app: { ...validAppConfig.app, localizations: ["en", "ru"] }
+        }
+      });
+
+      await app.project.patchMobile({ target: "ios" });
+      await app.project.patchMobile({ target: "android" });
+
+      expect(await readFile(projectYml, "utf8")).toContain("- path: Localizations/ru.lproj\n");
+      expect(await readFile(pbxproj, "utf8")).toContain('path = "Localizations/ru.lproj";');
+      expect(await readFile(manifestPath, "utf8")).toContain(
+        'android:localeConfig="@xml/locales_config"'
+      );
+      expect(
+        await readFile(
+          path.join(path.dirname(manifestPath), "res", "xml", "locales_config.xml"),
+          "utf8"
+        )
+      ).toContain('<locale android:name="ru" />');
+    });
+
+    it("rejects app.localizations a build could not use at createApp", () => {
+      const framework = createCore(coreConfig, { plugins: [projectPlugin] });
+
+      expect(() =>
+        framework.createApp({
+          config: {
+            ...validAppConfig,
+            projectDir,
+            app: { ...validAppConfig.app, localizations: [] }
+          }
+        })
+      ).toThrow("[native] app.localizations must be a non-empty array of language tags.");
+    });
+
     it("rejects a relative ios.privacyManifest at createApp", () => {
       const framework = createCore(coreConfig, { plugins: [projectPlugin] });
 

@@ -357,8 +357,11 @@ export type Api = {
    * (`ios.privacyManifest`; unset removes one an earlier pass added), each in `project.yml`
    * and `project.pbxproj`, because a kept tree never runs xcodegen again, and outside the
    * debug profile it loses the debug keys an earlier debug build merged into
-   * `<slug>_iOS/Info.plist`; both get the Xcode/Android-Studio runner-command rewrite when a
-   * `runner` is supplied. The build
+   * `<slug>_iOS/Info.plist`. With `app.localizations` iOS gets one
+   * `Localizations/<tag>.lproj` folder per tag in both project files, and Android
+   * `res/xml/locales_config.xml` with `android:localeConfig`; unset removes what an earlier
+   * pass declared, iOS restoring the `Info.plist` language keys too. Both platforms get the
+   * Xcode/Android-Studio runner-command rewrite when a `runner` is supplied. The build
    * plugin calls it after the mobile init pass, with the runner from `tauri.getRunner()`.
    * A `gen/apple` tree that was never initialised reports nothing.
    *
@@ -370,8 +373,10 @@ export type Api = {
    * @throws {Error} `[native]` in the debug profile when the debug keystore is missing,
    *   with the `keytool` command that creates it; when `app.launch.still.image` is missing or
    *   not a PNG or WebP, before anything is written; when `ios.privacyManifest` names no file,
-   *   before anything is written; when `project.yml` or `project.pbxproj` lacks a line a
-   *   patch needs; when a debug key in `Info.plist` has no value.
+   *   before anything is written; with `app.localizations`, when `locales_config.xml` or the
+   *   `android:localeConfig` attribute is the game's own, before anything is written; when
+   *   `project.yml` or `project.pbxproj` lacks a line a patch needs; when a key the pass
+   *   removes from `Info.plist` has no value.
    * @example
    * ```ts
    * // app.orientation is "portrait", app.backgroundColor is "#10161d", app.identifier is

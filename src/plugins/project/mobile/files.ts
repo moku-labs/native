@@ -4,9 +4,10 @@
  * the iOS project patches) reads the same list from here, so none can drift into a file the
  * others do not know about — and none ever descends into `gen/apple/build` or
  * `gen/android/build`, which belong to the toolchain. The privacy manifest's place in the
- * tree is here too, and so is the app's `Info.plist`. The Android status bar patch finds its
- * MainActivity.kt here, the profile patches their `strings.xml` and network security config,
- * and the icon inset its adaptive icon directory.
+ * tree is here too, and so are the app's `Info.plist` and the `Localizations` folder. The
+ * Android status bar patch finds its MainActivity.kt here, the profile patches their
+ * `strings.xml` and network security config, the localization patch its locale config, and
+ * the icon inset its adaptive icon directory.
  */
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
@@ -29,6 +30,9 @@ const SKIPPED_DIRECTORIES = new Set(["build", ".gradle", ".idea"]);
 
 /** The file name Apple reads a privacy manifest from, at the top of the app bundle. */
 export const IOS_PRIVACY_MANIFEST_FILE = "PrivacyInfo.xcprivacy";
+
+/** The folder of the `<tag>.lproj` folders in `gen/apple`; the project files name it so. */
+export const IOS_LOCALIZATIONS_DIRECTORY = "Localizations";
 
 /** How the directory of the app's own files ends in `gen/apple`: `<slug>_iOS`. */
 const IOS_APP_DIRECTORY_SUFFIX = "_iOS";
@@ -82,6 +86,22 @@ export async function iosInfoPlistFiles(genDirectory: string): Promise<string[]>
     .filter(entry => entry.isDirectory() && entry.name.endsWith(IOS_APP_DIRECTORY_SUFFIX))
     .map(entry => path.join(genDirectory, entry.name, IOS_INFO_PLIST_FILE))
     .filter(file => existsSync(file));
+}
+
+/**
+ * Returns the directory the iOS patch pass keeps the `<tag>.lproj` folders of
+ * `app.localizations` in, below `gen/apple`.
+ *
+ * @param genDirectory - The `src-tauri/gen/apple` directory.
+ * @returns The `Localizations` path of that tree.
+ * @example
+ * ```ts
+ * iosLocalizationsDirectory("/repo/.moku/tauri/src-tauri/gen/apple");
+ * // "/repo/.moku/tauri/src-tauri/gen/apple/Localizations"
+ * ```
+ */
+export function iosLocalizationsDirectory(genDirectory: string): string {
+  return path.join(genDirectory, IOS_LOCALIZATIONS_DIRECTORY);
 }
 
 /**
@@ -236,6 +256,22 @@ export function androidNetworkConfigPath(genDirectory: string): string {
     "xml",
     "network_security_config.xml"
   );
+}
+
+/**
+ * Returns the locale config the localization patch writes for `app.localizations` (and
+ * deletes again only when it carries the moku marker).
+ *
+ * @param genDirectory - The `src-tauri/gen/android` directory.
+ * @returns The `res/xml/locales_config.xml` path of that tree.
+ * @example
+ * ```ts
+ * androidLocalesConfigPath("/repo/.moku/tauri/src-tauri/gen/android");
+ * // "/repo/.moku/tauri/src-tauri/gen/android/app/src/main/res/xml/locales_config.xml"
+ * ```
+ */
+export function androidLocalesConfigPath(genDirectory: string): string {
+  return path.join(genDirectory, ...ANDROID_RESOURCE_SEGMENTS, "xml", "locales_config.xml");
 }
 
 /**

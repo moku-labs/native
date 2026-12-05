@@ -340,6 +340,46 @@ describe("validateProjectConfig — the iOS fields", () => {
   });
 });
 
+/** A config whose app.localizations is `localizations`: plain-JS config can carry anything. */
+const withLocalizations = (localizations: unknown) =>
+  config({ app: { ...VALID.app, localizations: localizations as string[] } });
+
+describe("validateProjectConfig — app.localizations", () => {
+  it("accepts language, region and script tags (bug: a legal tag stops createApp)", () => {
+    expect(() =>
+      validateProjectConfig(withLocalizations(["en", "ru", "pt-BR", "zh-Hans"]))
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["an empty array", []],
+    ["a string instead of an array", "en"],
+    ["a number instead of an array", 7]
+  ])("rejects %s (bug: an app that declares no language, or a TypeError in the patch)", (_label, localizations) => {
+    expect(() => validateProjectConfig(withLocalizations(localizations))).toThrow(
+      '[native] app.localizations must be a non-empty array of language tags.\n  List what the app ships, the development language first, such as ["en", "ru"], or unset it.'
+    );
+  });
+
+  it.each([
+    ["a tag that walks out of its folder", ["en/../x"]],
+    ["a tag that closes an XML attribute", ['en"']],
+    ["an underscore form", ["pt_BR"]],
+    ["a number", [7]],
+    ["a nested list (bug: it reads as its own text and passes the pattern)", [["en"]]]
+  ])("rejects %s (bug: it becomes a folder name and XML text)", (_label, localizations) => {
+    expect(() => validateProjectConfig(withLocalizations(localizations))).toThrow(
+      `[native] app.localizations "${String(localizations[0])}" is not a valid BCP 47 language tag.\n  Use tags such as "en", "pt-BR" or "zh-Hans".`
+    );
+  });
+
+  it("rejects a tag listed twice, whatever its case (bug: two entries for one folder on a case-insensitive disk)", () => {
+    expect(() => validateProjectConfig(withLocalizations(["en", "EN"]))).toThrow(
+      '[native] app.localizations lists "EN" twice.\n  Keep each language tag once; case does not tell two tags apart.'
+    );
+  });
+});
+
 describe("validateProjectConfig — app.launch", () => {
   const LAUNCH: LaunchConfig = {
     still: {

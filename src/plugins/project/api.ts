@@ -231,7 +231,7 @@ export function createProjectApi(ctx: ProjectContext): Api {
    * Implements {@link Api.patchMobile}: hands Android its build profile, its manifest
    * entries, `app.backgroundColor` (the status bar icons and the window background
    * follow it) and the resolved `app.launch`, hands iOS `ios.privacyManifest` and its
-   * profile through `opts`, then logs.
+   * profile through `opts`, hands both `app.localizations`, then logs.
    *
    * @param opts - See {@link Api.patchMobile}.
    * @returns See {@link Api.patchMobile}.
@@ -247,7 +247,8 @@ export function createProjectApi(ctx: ProjectContext): Api {
       ctx.global.app.backgroundColor,
       profile,
       ctx.global.ios?.privacyManifest,
-      resolveLaunch(ctx.global.app)
+      resolveLaunch(ctx.global.app),
+      ctx.global.app.localizations
     );
     ctx.log.info("project:patchMobile", {
       target: opts.target,

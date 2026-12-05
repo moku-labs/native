@@ -276,7 +276,7 @@ export type Config = {
    * `bundle.category`; `buildNumber` maps to the iOS/macOS `bundleVersion` and, a whole
    * number from 1 to 2 100 000 000, to the Android `versionCode`; `orientation` locks the mobile screen at build time; `backgroundColor` paints the
    * native window behind the page; `launch` is the still the Android shell holds until the
-   * page's first frame.
+   * page's first frame; `localizations` is the languages the app declares to the phone.
    */
   app: {
     name: string;
@@ -343,6 +343,20 @@ export type Config = {
      * ```
      */
     launch?: LaunchConfig;
+    /**
+     * The languages the app ships, as BCP 47 tags; the first is the development (fallback)
+     * language. iOS gets `CFBundleDevelopmentRegion`, `CFBundleLocalizations` and one
+     * `<tag>.lproj` folder per tag; Android gets `res/xml/locales_config.xml` and
+     * `android:localeConfig`. Both are what lists the app under the phone's per-app language
+     * setting. When set it is a non-empty list with no tag twice, case ignored. Unset declares
+     * nothing, and a kept `gen/` tree loses what an earlier build declared.
+     *
+     * @example
+     * ```ts
+     * createApp({ config: { app: { name: "Demo", identifier: "com.acme.demo", localizations: ["en", "ru", "pt-BR"] } } });
+     * ```
+     */
+    localizations?: readonly string[];
   };
   /** Web build/dev wiring codegenned into tauri.conf.json. cwd for monorepo layouts. */
   web: { build: string; devCommand: string; devUrl: string; dist: string; cwd?: string };

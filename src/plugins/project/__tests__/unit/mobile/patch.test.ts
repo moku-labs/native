@@ -609,6 +609,72 @@ describe("patchMobile", () => {
     });
   });
 
+  describe("app.localizations", () => {
+    /** A pass with `localizations`, the manifest source optional. */
+    const patchLocalized = (
+      target: "ios" | "android",
+      localizations: readonly string[],
+      privacyManifest?: string
+    ) =>
+      patchMobile(
+        dir,
+        { target },
+        { android: SIGNING },
+        [],
+        undefined,
+        undefined,
+        privacyManifest,
+        undefined,
+        localizations
+      );
+
+    it("ios with a privacy manifest too: a second pass writes nothing and the privacy lines stay (bug: the two patches swap places on every build)", async () => {
+      const { projectYml, pbxproj, source } = await seedRealApple();
+      await patchLocalized("ios", ["en", "ru"], source);
+      const first = await Promise.all([readFile(projectYml, "utf8"), readFile(pbxproj, "utf8")]);
+
+      const second = await patchLocalized("ios", ["en", "ru"], source);
+
+      expect(second.patched).toEqual([]);
+      expect(await Promise.all([readFile(projectYml, "utf8"), readFile(pbxproj, "utf8")])).toEqual(
+        first
+      );
+      expect(first[0]).toContain("- path: PrivacyInfo.xcprivacy\n");
+      expect(first[0]).toContain("- path: Localizations/ru.lproj\n");
+      expect(first[1].match(/PrivacyInfo\.xcprivacy/g)?.length).toBeGreaterThanOrEqual(4);
+      expect(first[1]).toContain('path = "Localizations/ru.lproj";');
+    });
+
+    it.each([
+      ["a hand-made locales_config.xml", "<locale-config />\n", undefined],
+      ["an android:localeConfig of its own", undefined, "@xml/mine"]
+    ])("android refuses %s before the pass writes anything (bug: a half-patched tree)", async (_label, handMade, attribute) => {
+      const genDir = await seedAndroid();
+      const manifestPath = await seedAndroidManifest(genDir);
+      const manifest =
+        attribute === undefined
+          ? androidManifest()
+          : androidManifest().replace(
+              "    <application\n",
+              open => `${open}        android:localeConfig="${attribute}"\n`
+            );
+      await writeFile(manifestPath, manifest, "utf8");
+      const configPath = path.join(genDir, "app/src/main/res/xml/locales_config.xml");
+      if (handMade !== undefined) {
+        await mkdir(path.dirname(configPath), { recursive: true });
+        await writeFile(configPath, handMade, "utf8");
+      }
+
+      await expect(patchLocalized("android", ["en"])).rejects.toThrow("[native] ");
+
+      expect(await readFile(path.join(genDir, "app", "build.gradle.kts"), "utf8")).toBe(
+        "plugins {}\n"
+      );
+      expect(await readFile(manifestPath, "utf8")).toBe(manifest);
+      expect(existsSync(configPath)).toBe(handMade !== undefined);
+    });
+  });
+
   describe("the debug keys a kept Info.plist carries", () => {
     it.each([
       "store",

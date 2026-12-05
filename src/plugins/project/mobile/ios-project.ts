@@ -19,6 +19,16 @@ import { IOS_PRIVACY_MANIFEST_FILE, iosPatchFiles, iosPrivacyManifestPath } from
 import type { SourceLine } from "./xcode-settings";
 import { collectBlock, indentOf, joinLines, splitLines } from "./xcode-settings";
 
+/** One file's pending content, computed before anything is written. */
+export type Rewrite = {
+  /** The file's path. */
+  readonly file: string;
+  /** What is on disk now. */
+  readonly existing: string;
+  /** What the patch wants there. */
+  readonly content: string;
+};
+
 /** The name a pbxproj error reports. */
 const PBXPROJ_FILE = "project.pbxproj";
 
@@ -132,7 +142,7 @@ function findLine(
  * sectionBounds(splitLines("/* Begin A section *\/\n/* End A section *\/\n"), "A"); // { begin: 0, end: 1 }
  * ```
  */
-function sectionBounds(
+export function sectionBounds(
   lines: readonly SourceLine[],
   section: string
 ): { begin: number; end: number } {
@@ -183,7 +193,7 @@ function opensGroup(body: string, id: string): boolean {
  * rootGroupChildren(splitLines(text)); // 3
  * ```
  */
-function rootGroupChildren(lines: readonly SourceLine[]): number {
+export function rootGroupChildren(lines: readonly SourceLine[]): number {
   // The root group's id, from the PBXProject object.
   const project = sectionBounds(lines, "PBXProject");
   const mainGroup = lines
@@ -226,7 +236,7 @@ function rootGroupChildren(lines: readonly SourceLine[]): number {
  * resourcesFiles(splitLines(text)); // 2
  * ```
  */
-function resourcesFiles(lines: readonly SourceLine[]): number {
+export function resourcesFiles(lines: readonly SourceLine[]): number {
   const phases = sectionBounds(lines, "PBXResourcesBuildPhase");
   const files = findLine(lines, body => body.trim() === FILES_LINE, phases.begin, phases.end);
   if (files === -1) throw missingAnchorError("the PBXResourcesBuildPhase files", PBXPROJ_FILE);
@@ -391,7 +401,10 @@ function dropYmlPrivacyEntry(lines: readonly SourceLine[]): SourceLine[] {
  * firstTargetSource(splitLines("targets:\n  app:\n    sources:\n      - path: Sources\n")).index; // 3
  * ```
  */
-function firstTargetSource(lines: readonly SourceLine[]): { index: number; line: SourceLine } {
+export function firstTargetSource(lines: readonly SourceLine[]): {
+  index: number;
+  line: SourceLine;
+} {
   const targets = lines.findIndex(line => line.body.trimEnd() === YML_TARGETS_LINE);
   const sources = findLine(
     lines,
@@ -466,6 +479,58 @@ export async function readPrivacyManifest(
 }
 
 /**
+ * Reads files and computes what each should hold, writing nothing: a patch calls it for
+ * every file first, so a file that refuses leaves the tree as it was.
+ *
+ * @param files - The files to read.
+ * @param transform - Rewrites one file's content; its second argument is the file's path.
+ * @returns One pending rewrite per file, in order.
+ * @throws {Error} What the transform throws.
+ * @example
+ * ```ts
+ * await transformFiles(["/gen/apple/project.yml"], text => text.replace("16.0", "26.0"));
+ * // [{ file: "/gen/apple/project.yml", existing: "iOS: 16.0\n", content: "iOS: 26.0\n" }]
+ * ```
+ */
+export async function transformFiles(
+  files: readonly string[],
+  transform: (text: string, file: string) => string
+): Promise<Rewrite[]> {
+  const rewrites: Rewrite[] = [];
+  for (const file of files) {
+    const existing = await readFile(file, "utf8");
+    rewrites.push({ file, existing, content: transform(existing, file) });
+  }
+  return rewrites;
+}
+
+/**
+ * Writes pending rewrites, each only when its content differs from the file.
+ *
+ * @param projectDirectory - The Tauri project root (the writer's guard).
+ * @param rewrites - The files and their wanted content, in write order.
+ * @returns The paths patched vs. left unchanged.
+ * @throws {Error} What the writer throws.
+ * @example
+ * ```ts
+ * await writeRewrites("/repo/.moku/tauri", [{ file: "/repo/.moku/tauri/a.txt", content: "a\n" }]);
+ * // { patched: ["/repo/.moku/tauri/a.txt"], unchanged: [] } while the file holds something else
+ * ```
+ */
+export async function writeRewrites(
+  projectDirectory: string,
+  rewrites: ReadonlyArray<Pick<Rewrite, "file" | "content">>
+): Promise<PatchResult> {
+  const patched: string[] = [];
+  const unchanged: string[] = [];
+  for (const { file, content } of rewrites) {
+    const action = await writeIfChanged(file, content, projectDirectory);
+    (action === "written" ? patched : unchanged).push(file);
+  }
+  return { patched, unchanged };
+}
+
+/**
  * Rewrites every generated iOS project file. All of them are transformed before the first
  * write, so a file that refuses leaves the tree as it was.
  *
@@ -481,21 +546,10 @@ async function rewriteProjectFiles(
   genDirectory: string,
   transform: (text: string, isProjectYml: boolean) => string
 ): Promise<PatchResult> {
-  // Transform every file first, so a refusal leaves the tree untouched.
-  const rewrites: Array<{ file: string; content: string }> = [];
-  for (const file of await iosPatchFiles(genDirectory)) {
-    const existing = await readFile(file, "utf8");
-    rewrites.push({ file, content: transform(existing, file.endsWith(".yml")) });
-  }
-
-  // Write them, sorting each path into its bucket.
-  const patched: string[] = [];
-  const unchanged: string[] = [];
-  for (const { file, content } of rewrites) {
-    const action = await writeIfChanged(file, content, projectDirectory);
-    (action === "written" ? patched : unchanged).push(file);
-  }
-  return { patched, unchanged };
+  const rewrites = await transformFiles(await iosPatchFiles(genDirectory), (text, file) =>
+    transform(text, file.endsWith(".yml"))
+  );
+  return writeRewrites(projectDirectory, rewrites);
 }
 
 /**
