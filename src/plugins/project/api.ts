@@ -11,6 +11,7 @@ import { generateBuildScript } from "./generators/build-script";
 import { generateCapabilities } from "./generators/capabilities";
 import { generateCargo } from "./generators/cargo";
 import { generateEntitlements } from "./generators/entitlements";
+import { generatePurchases } from "./generators/purchases";
 import { generateRust } from "./generators/rust";
 import { generateShell } from "./generators/shell";
 import { generateSidecar } from "./generators/sidecar";
@@ -105,7 +106,7 @@ function resolveDerivedPath(target: string): string {
 
 /**
  * Creates the project plugin API surface — capability registry + `.moku/tauri`
- * generators (the shell crate among them) + write-if-changed writer + mobile
+ * generators (the shell and purchases crates among them) + write-if-changed writer + mobile
  * completeness/patch/icon/link/clean + the page agent scan.
  *
  * @param ctx - Plugin context (global config, log, env).
@@ -134,7 +135,7 @@ export function createProjectApi(ctx: ProjectContext): Api {
       profile
     };
 
-    // Render every generated artifact, the shell crate last.
+    // Render every generated artifact, the local crates (shell, then purchases) last.
     const artifacts = [
       ...generateTauriConf(input),
       ...generateCargo(input),
@@ -143,7 +144,8 @@ export function createProjectApi(ctx: ProjectContext): Api {
       ...generateCapabilities(input),
       ...generateEntitlements(input),
       ...generateSidecar(input),
-      ...generateShell(input, profile)
+      ...generateShell(input, profile),
+      ...generatePurchases(input, profile)
     ];
 
     // Write each one only when its content changed, and sort it into its bucket.

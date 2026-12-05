@@ -130,6 +130,13 @@ describe("generateRust", () => {
     );
   });
 
+  it("lib.rs registers both generated crates when purchases is composed (bug: the purchases commands answer 'plugin not found')", () => {
+    const lib = libFor("android", [resolve("purchases"), resolve("shell")]);
+
+    expect(lib).toContain("    .plugin(tauri_plugin_moku_purchases::init())\n");
+    expect(lib).toContain("    .plugin(tauri_plugin_moku_shell::init())\n");
+  });
+
   it("lib.rs carries no init line for back (core permissions only)", () => {
     expect(libFor("android", [resolve("back")])).not.toContain(".plugin(");
   });

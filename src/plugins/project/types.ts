@@ -180,7 +180,7 @@ export type DebugKeystore = { readonly path: string | undefined; readonly create
  * One capability registry row — packaging metadata with per-row research confidence.
  * A row is backed by a real Tauri plugin (crate + npm package + Rust init), by a core
  * Tauri cargo feature (tray), by core permissions alone (back), or by a plugin crate this
- * plugin generates itself (shell, `localCrate`), so every plugin-only field is optional and
+ * plugin generates itself (shell, purchases: `localCrate`), so every plugin-only field is optional and
  * `cargoFeatures` is always present. A row has `crate` + `crateRange` or `localCrate`,
  * never both.
  */
@@ -193,7 +193,10 @@ export type RegistryRow = {
    * A generated plugin crate, linked by path: its package name, and its directory
    * relative to `projectDir` (POSIX).
    */
-  localCrate?: { readonly name: "tauri-plugin-moku-shell"; readonly directory: string };
+  localCrate?: {
+    readonly name: "tauri-plugin-moku-shell" | "tauri-plugin-moku-purchases";
+    readonly directory: string;
+  };
   npmRange?: string;
   rustInit?: string;
   /** Cargo features this capability enables on the `tauri` dependency. */
@@ -263,7 +266,9 @@ export type Api = {
    * write-if-changed writer. When the `shell` capability is composed for the target (named
    * in `config.system`, or implied by the debug profile on android), the
    * `tauri-plugin-moku-shell` crate is generated under `plugins/moku-shell/` too, with the
-   * profile baked into its page script. Without the shell, the profile changes one key: the
+   * profile baked into its page script. When `purchases` is composed (android), the
+   * `tauri-plugin-moku-purchases` crate follows it under `plugins/moku-purchases/`, and the
+   * shell's page script carries `__MOKU_NATIVE__.purchases`. Without the shell, the profile changes one key: the
    * store profile sets `build.removeUnusedCommands` in `tauri.conf.json`, and the debug and
    * dev profiles do not. An iOS build in the debug profile also opens to Safari Web Inspector
    * (`devtools` on the main window and in the `tauri` features) and to the editor on the local
@@ -415,21 +420,24 @@ export type Api = {
    */
   detectPageAgent(): Promise<PageAgentResult>;
   /**
-   * Checks, after the compile phase, that the shell plugin is linked into the generated
-   * Gradle project: when `shell` is composed for the target and profile,
-   * `gen/android/tauri.settings.gradle` must name `moku-shell`. A tree initialised before
-   * the shell was added fails here instead of failing every `__MOKU_NATIVE__` call at
-   * runtime. A target or profile without the shell is a no-op.
+   * Checks, after the compile phase, that every generated plugin crate is linked into the
+   * generated Gradle project: for each composed row with a local crate (`shell`,
+   * `purchases`), `gen/android/tauri.settings.gradle` must name its directory (`moku-shell`,
+   * `moku-purchases`). A tree initialised before the crate was added fails here instead of
+   * failing every `__MOKU_NATIVE__` call at runtime. A target or profile without a local
+   * crate is a no-op.
    *
    * @param opts - The check options.
    * @param opts.target - The mobile platform that was compiled.
    * @param opts.profile - The build profile; `"store"` when omitted.
+   * @returns Resolves once every composed local crate is linked, or at once when none applies.
    * @throws {Error} `[native] the shell plugin is not linked into gen/android …` with the
    *   clean-and-rebuild fix.
    * @example
    * ```ts
-   * // A debug android build composes the shell, so a stale tree fails before collect.
-   * await app.project.checkShellLinked({ target: "android", profile: "debug" });
+   * // The build plugin, after the android compile: a stale tree fails before collect.
+   * const project = ctx.require(projectPlugin);
+   * await project.checkShellLinked({ target: "android", profile: "debug" });
    * // rejects: [native] the shell plugin is not linked into gen/android (tree initialised …)
    * ```
    */
@@ -548,7 +556,7 @@ export type Api = {
    * ```ts
    * // Doctor walks the rows to compare pinned ranges with what is installed.
    * ctx.require(projectPlugin).getRegistryRows().map(row => row.name);
-   * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell"]
+   * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell", "purchases"]
    * ```
    */
   getRegistryRows(): ReadonlyArray<RegistryRow>;

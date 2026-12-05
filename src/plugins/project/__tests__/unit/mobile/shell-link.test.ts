@@ -60,6 +60,39 @@ describe("shell linkage", () => {
     ).rejects.toThrow(NOT_LINKED);
   });
 
+  it("names the missing moku-purchases when only the shell is linked (bug: every purchases call fails at runtime with no build error)", async () => {
+    const purchasesNotLinked =
+      "[native] the moku-purchases plugin is not linked into gen/android (tree initialised before the moku-purchases was added).\n  Run clean for android and build again.";
+    await writeFile(settingsPath, settingsFor("tauri-plugin-moku-shell"), "utf8");
+
+    await expect(
+      assertShellLinked({ genDirectory: genDir, crates: ["moku-shell", "moku-purchases"] })
+    ).rejects.toThrow(purchasesNotLinked);
+    await expect(
+      checkShellLinked({
+        global: composing([{ name: "purchases" }]),
+        target: "android",
+        profile: "store"
+      })
+    ).rejects.toThrow(purchasesNotLinked);
+  });
+
+  it("passes a store build with purchases when both crates are linked", async () => {
+    await writeFile(
+      settingsPath,
+      settingsFor("tauri-plugin-moku-shell") + settingsFor("tauri-plugin-moku-purchases"),
+      "utf8"
+    );
+
+    await expect(
+      checkShellLinked({
+        global: composing([{ name: "purchases" }]),
+        target: "android",
+        profile: "store"
+      })
+    ).resolves.toBeUndefined();
+  });
+
   it("is a no-op for a store build that does not compose shell", async () => {
     await expect(
       checkShellLinked({

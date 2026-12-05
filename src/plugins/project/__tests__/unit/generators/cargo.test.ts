@@ -122,6 +122,17 @@ describe("generateCargo", () => {
     expect(dependencies).not.toContain('tauri-plugin-moku-shell = "');
   });
 
+  it("links purchases as a second path crate beside the shell (bug: lib.rs calls a crate cargo never resolves)", () => {
+    const dependencies = dependenciesTable(
+      cargoFor("android", [resolve("purchases"), resolve("shell")])
+    );
+
+    expect(dependencies).toContain(
+      'tauri-plugin-moku-purchases = { path = "../plugins/moku-purchases" }'
+    );
+    expect(dependencies).toContain('tauri-plugin-moku-shell = { path = "../plugins/moku-shell" }');
+  });
+
   it("writes the exact Cargo.toml for a composed mobile app", () => {
     expect(cargoFor("ios", [resolve("store"), resolve("haptics")])).toBe(
       [

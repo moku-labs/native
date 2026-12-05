@@ -1,6 +1,7 @@
 /**
  * @file project plugin generator — the shell crate's `src/page.js`: the page contract
- * `globalThis.__MOKU_NATIVE__` v1, installed before page scripts.
+ * `globalThis.__MOKU_NATIVE__` v1, installed before page scripts, with its `purchases`
+ * member when the `purchases` crate is composed beside the shell.
  */
 import type { BuildProfile } from "../../../../config";
 import type { GeneratorInput } from "../types";
@@ -10,7 +11,8 @@ import { SHELL_GENERATED_NOTICE } from "./rust";
 const DEFAULT_VERSION = "0.1.0";
 
 /**
- * The contract itself, after the three baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`).
+ * The contract itself, after the four baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`,
+ * `PURCHASES`).
  * Plain ES2019 that reaches the page only through `globalThis`, so a test can run it
  * against a fake page. IPC goes through `__TAURI_INTERNALS__.invoke`, which every Tauri page
  * carries, looked up at call time. Additive changes keep `version: 1`.
@@ -26,14 +28,29 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
 
   function noop() {}
 
-  function call(command, args) {
+  function invokePlugin(plugin, command, args) {
     try {
       return Promise.resolve(
-        g.__TAURI_INTERNALS__.invoke("plugin:moku-shell|" + command, args || {})
+        g.__TAURI_INTERNALS__.invoke("plugin:" + plugin + "|" + command, args || {})
       );
     } catch (error) {
       return Promise.reject(error);
     }
+  }
+
+  function call(command, args) {
+    return invokePlugin("moku-shell", command, args);
+  }
+
+  function callPurchases(command, args) {
+    return invokePlugin("moku-purchases", command, args);
+  }
+
+  // The crate wraps every answer in an object; the contract hands the page the field.
+  function field(key) {
+    return function (answer) {
+      return answer && typeof answer === "object" ? answer[key] : undefined;
+    };
   }
 
   function edge(value) {
@@ -74,6 +91,8 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
       dispatch("moku-native:insets", state.insets);
     } else if (kind === "thermal") {
       dispatch("moku-native:thermal", detail);
+    } else if (kind === "purchase") {
+      dispatch("moku-native:purchase", detail);
     }
   }
 
@@ -182,6 +201,23 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
     })
   };
   if (PROFILE === "debug") shell.share = share;
+  // Play Billing through the moku-purchases crate; read by @moku-labs/game's purchases shell.
+  if (PURCHASES) {
+    shell.purchases = Object.freeze({
+      products: function (ids) {
+        return callPurchases("products", { ids: ids }).then(field("items"));
+      },
+      buy: function (store, kind) {
+        return callPurchases("buy", { store: store, kind: kind }).then(field("answer"));
+      },
+      records: function () {
+        return callPurchases("records").then(field("records"));
+      },
+      finish: function (transactionId, kind) {
+        return callPurchases("finish", { transactionId: transactionId, kind: kind }).then(noop);
+      }
+    });
+  }
 
   Object.defineProperty(g, "__MOKU_NATIVE_PUSH__", { value: push });
   Object.defineProperty(g, "__MOKU_NATIVE__", { value: Object.freeze(shell), enumerable: true });
@@ -195,10 +231,12 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
 /**
  * Builds the page contract script for one app and profile. The build profile and id are
  * baked in at generate time: the store and dev profiles read `"release"` on the page, and the
- * id is `"<app.version>+<app.buildNumber ?? 0>"`, with `"-debug"` in the debug profile. A second
- * run of the script in the same frame is a no-op.
+ * id is `"<app.version>+<app.buildNumber ?? 0>"`, with `"-debug"` in the debug profile.
+ * `PURCHASES` is baked from the composition: true when `purchases` is in `input.capabilities`,
+ * which adds the frozen `__MOKU_NATIVE__.purchases`. A second run of the script in the same
+ * frame is a no-op.
  *
- * @param input - The generator input (target, app version and build number).
+ * @param input - The generator input (target, app version and build number, capabilities).
  * @param profile - The build profile baked into the script.
  * @returns The `src/page.js` text.
  * @example
@@ -211,6 +249,7 @@ export function shellPageScript(input: GeneratorInput, profile: BuildProfile): s
   const build = `${version ?? DEFAULT_VERSION}+${buildNumber ?? "0"}`;
   const id = profile === "debug" ? `${build}-debug` : build;
   const pageProfile = profile === "debug" ? "debug" : "release";
+  const purchases = input.capabilities.some(capability => capability.name === "purchases");
 
   return [
     `// ${SHELL_GENERATED_NOTICE}`,
@@ -223,6 +262,7 @@ export function shellPageScript(input: GeneratorInput, profile: BuildProfile): s
     `  var PLATFORM = ${JSON.stringify(input.target)};`,
     `  var PROFILE = ${JSON.stringify(pageProfile)};`,
     `  var BUILD_ID = ${JSON.stringify(id)};`,
+    `  var PURCHASES = ${String(purchases)};`,
     CONTRACT_BODY,
     "})();",
     ""

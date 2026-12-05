@@ -1,12 +1,12 @@
 /**
- * @file project plugin — capability registry (8 rows), typed resolve/isKnownCapability, and
+ * @file project plugin — capability registry (9 rows), typed resolve/isKnownCapability, and
  * the one pass that composes the configured capabilities for a target and profile.
  */
 import type { BuildProfile, CapabilityConfigMap, Config, Target } from "../../config";
 import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types";
 
 /**
- * The eight capability registry rows (the first five spike (a), Tauri 2.9.x
+ * The nine capability registry rows (the first five spike (a), Tauri 2.9.x
  * source-verified 2026-07-03; `back` and `haptics` against Tauri 2.12.1). Five rows are
  * backed by a real official Tauri plugin (crate + npm package + Rust init). `tray` is a
  * core Tauri CARGO FEATURE — it carries no crate, no npm package and no Rust init, only
@@ -14,6 +14,9 @@ import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types
  * `back` is core permissions alone: its whole API ships in `@tauri-apps/api/app`.
  * `shell` is the plugin crate this framework generates itself (`generators/shell`), linked
  * by path; its `confidence: "medium"` flags that it is verified on one device only.
+ * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), also
+ * Android only and `"medium"`: its page side lives in the shell's page script, so composing
+ * it on android composes the shell too.
  */
 const REGISTRY: readonly RegistryRow[] = [
   {
@@ -127,6 +130,19 @@ const REGISTRY: readonly RegistryRow[] = [
     permissions: ["moku-shell:default"],
     // Android only while the iOS shell is deferred (Decision D6): on iOS the row is filtered
     // out like any platform-limited row, and the page has no `__MOKU_NATIVE__`.
+    platforms: ["android"],
+    confidence: "medium"
+  },
+  {
+    name: "purchases",
+    // In-app purchases through Play Billing 8: generated under projectDir, linked by path.
+    // No page script of its own — `__MOKU_NATIVE__.purchases` is the shell's (see
+    // resolveConfiguredCapabilities). The billing AAR merges com.android.vending.BILLING.
+    localCrate: { name: "tauri-plugin-moku-purchases", directory: "plugins/moku-purchases" },
+    rustInit: "tauri_plugin_moku_purchases::init()",
+    cargoFeatures: [],
+    permissions: ["moku-purchases:default"],
+    // Android only until the StoreKit side exists: an iOS build skips the row.
     platforms: ["android"],
     confidence: "medium"
   }
@@ -250,9 +266,10 @@ export function resolve<K extends keyof CapabilityConfigMap>(
  * Resolves every capability configured on `config.system` against the registry, scoped to
  * rows whose `platforms` include the target (D-012: the whole packaging composition is
  * data-driven from this one pass). Naming a capability in `config.system` is the ONE way to
- * compose it — `config.capabilities` only carries parameters. The debug profile is the one
- * exception: on android it composes `shell` even unnamed, because console forwarding and
- * WebView debugging live there (Decision D3).
+ * compose it — `config.capabilities` only carries parameters. Two rows compose `shell` even
+ * unnamed: the debug profile on android, because console forwarding and WebView debugging
+ * live there (Decision D3), and `purchases` (android, any profile), because
+ * `__MOKU_NATIVE__.purchases` lives in the shell's page script.
  *
  * @param global - Frozen global framework config.
  * @param target - The packaging target being generated for.
@@ -280,8 +297,11 @@ export function resolveConfiguredCapabilities(
     resolved.push(capability);
   }
 
-  // The debug profile on android needs the shell even when `config.system` does not name it.
-  const impliesShell = profile === "debug" && target === "android";
+  // The debug profile on android, and purchases (android-only, so already filtered to it),
+  // need the shell even when `config.system` does not name it.
+  const impliesShell =
+    (profile === "debug" && target === "android") ||
+    resolved.some(capability => capability.name === "purchases");
   const shellMissing = !resolved.some(capability => capability.name === "shell");
   if (impliesShell && shellMissing) resolved.push(resolve("shell", global.capabilities.shell));
   return resolved;
@@ -295,7 +315,7 @@ export function resolveConfiguredCapabilities(
  * @example
  * ```ts
  * registryRows().map(row => row.name);
- * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell"]
+ * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell", "purchases"]
  * ```
  */
 export function registryRows(): ReadonlyArray<RegistryRow> {
