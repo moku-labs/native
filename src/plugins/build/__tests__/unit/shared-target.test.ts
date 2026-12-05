@@ -282,6 +282,49 @@ describe("shared Rust cache", () => {
     });
   });
 
+  describe("the cache directory tag (B5)", () => {
+    /** What cargo itself writes into a target directory it created. */
+    const CARGO_TAG =
+      "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n";
+
+    it("copy A then B into a target cargo did not create: CACHEDIR.TAG exists when the first cargo clean runs (bug: real cargo refuses the clean and the phone build fails)", async () => {
+      const tagFile = path.join(cacheDir, "target", "CACHEDIR.TAG");
+      await harness.build({ projectDir: copyA, target: "android" });
+      expect(existsSync(tagFile)).toBe(false);
+      const seenAtClean: (string | undefined)[] = [];
+      harness.onClean.run = async () => {
+        seenAtClean.push(existsSync(tagFile) ? await readFile(tagFile, "utf8") : undefined);
+      };
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(seenAtClean).toHaveLength(2);
+      expect(seenAtClean[0]).toBe(CARGO_TAG);
+      expect(seenAtClean[0]?.startsWith("Signature: 8a477f597d28d172789f06886806bc55")).toBe(true);
+    });
+
+    it("a tag that is already there is left byte-identical (bug: cargo's own tag is overwritten)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      const tagFile = path.join(cacheDir, "target", "CACHEDIR.TAG");
+      await writeFile(tagFile, "Signature: 8a477f597d28d172789f06886806bc55\n# mine\n", "utf8");
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(harness.cleans).not.toHaveLength(0);
+      expect(await readFile(tagFile, "utf8")).toBe(
+        "Signature: 8a477f597d28d172789f06886806bc55\n# mine\n"
+      );
+    });
+
+    it("no clean needed: no tag is written (bug: the cache is touched when nothing runs)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.cleans).toEqual([]);
+      expect(existsSync(path.join(cacheDir, "target", "CACHEDIR.TAG"))).toBe(false);
+    });
+  });
+
   describe("the toolchain stamp (B4)", () => {
     it("the first build writes the stamp and reports no reset (nothing existed to reset)", async () => {
       await harness.build({ projectDir: copyA, target: "android" });

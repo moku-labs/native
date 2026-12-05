@@ -115,6 +115,7 @@ and every config field stay as they were; there is no flag and no event.
   every triple directory in the cache; then this copy becomes their owner, written before `tauri build`
   so a failed build still makes the next copy clean. Packages this build does not have keep their owner.
   A repeat build in the same copy cleans nothing; the first build into an empty cache cleans nothing.
+  Before the first `cargo clean`, `<target>/CACHEDIR.TAG` is written when missing (cargo refuses to clean a directory without it); an existing tag is never overwritten.
 - **Reset.** `<cacheDir>/cache.json` holds `rustc -V`. A different `rustc` (or another stamp format)
   removes `target/` and `owners.json` and reports `shared Rust cache reset (toolchain changed)`. A
   `rustc` that cannot be probed leaves the stamp alone. The removal is guarded: the target must really

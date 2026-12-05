@@ -30,6 +30,19 @@ const OWNERS_FILE = "owners.json";
 /** The shared `Cargo.lock` copy's file name. */
 const CARGO_LOCK_FILE = "Cargo.lock";
 
+/** The cache directory tag's file name (the cachedir.org convention cargo follows). */
+const CACHEDIR_TAG_FILE = "CACHEDIR.TAG";
+
+/**
+ * What cargo itself writes into a target directory it creates. Newer cargo refuses
+ * `cargo clean` in a directory without this tag, and a target created by something else (a seed,
+ * tauri or xcode before cargo) has none.
+ */
+const CACHEDIR_TAG_CONTENT =
+  "Signature: 8a477f597d28d172789f06886806bc55\n" +
+  "# This file is a cache directory tag created by cargo.\n" +
+  "# For information about cache directory tags see https://bford.info/cachedir/\n";
+
 /** The longest game slug in a cache directory's name. */
 const MAX_SLUG_LENGTH = 40;
 
@@ -362,6 +375,28 @@ async function ensureToolchainStamp(
 }
 
 /**
+ * Writes cargo's cache directory tag into a target directory that has none, so `cargo clean`
+ * accepts it. An existing tag (cargo's own, or any other) is never overwritten.
+ *
+ * @param targetDirectory - The cache's own target directory (already proved inside the cache root).
+ * @returns Nothing.
+ * @example
+ * ```ts
+ * await ensureCacheDirectoryTag("/cache/game-1/target"); // writes /cache/game-1/target/CACHEDIR.TAG
+ * ```
+ */
+async function ensureCacheDirectoryTag(targetDirectory: string): Promise<void> {
+  try {
+    await writeFile(path.join(targetDirectory, CACHEDIR_TAG_FILE), CACHEDIR_TAG_CONTENT, {
+      encoding: "utf8",
+      flag: "wx"
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+}
+
+/**
  * Reads the owner map: package name to the real project directory that built it last.
  *
  * @param shared - The cache locations.
@@ -430,6 +465,7 @@ async function reconcileOwners(deps: BuildDeps, shared: SharedTarget): Promise<v
       undefined,
       ...(await tripleDirectories(shared.targetDir))
     ];
+    await ensureCacheDirectoryTag(shared.targetDir);
     for (const triple of triples) {
       await deps.tauri.cargoClean({
         manifestPath,
