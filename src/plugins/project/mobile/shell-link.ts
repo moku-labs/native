@@ -47,6 +47,7 @@ function notLinkedError(crate: string): Error {
  * @param options.genDirectory - Absolute `src-tauri/gen/android` path.
  * @param options.crates - The crate directory names that must be linked; `["moku-shell"]`
  *   when omitted.
+ * @returns Resolves once every listed crate is named in `tauri.settings.gradle`.
  * @throws {Error} `[native] the shell plugin is not linked into gen/android …`, or the same
  *   sentence naming another crate.
  * @example

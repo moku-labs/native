@@ -430,12 +430,14 @@ export type Api = {
    * @param opts - The check options.
    * @param opts.target - The mobile platform that was compiled.
    * @param opts.profile - The build profile; `"store"` when omitted.
+   * @returns Resolves once every composed local crate is linked, or at once when none applies.
    * @throws {Error} `[native] the shell plugin is not linked into gen/android …` with the
    *   clean-and-rebuild fix.
    * @example
    * ```ts
-   * // A debug android build composes the shell, so a stale tree fails before collect.
-   * await app.project.checkShellLinked({ target: "android", profile: "debug" });
+   * // The build plugin, after the android compile: a stale tree fails before collect.
+   * const project = ctx.require(projectPlugin);
+   * await project.checkShellLinked({ target: "android", profile: "debug" });
    * // rejects: [native] the shell plugin is not linked into gen/android (tree initialised …)
    * ```
    */
