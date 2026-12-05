@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildArgv, devArgv, iconArgv, infoArgv, mobileInitArgv } from "../../argv";
+import { buildArgv, cargoCleanArgv, devArgv, iconArgv, infoArgv, mobileInitArgv } from "../../argv";
 import type { BuildArgvOptions } from "../../types";
 
 const NODE = "/usr/bin/node";
@@ -157,6 +157,70 @@ describe("mobileInitArgv", () => {
       "init",
       "--ci"
     ]);
+  });
+});
+
+describe("cargoCleanArgv", () => {
+  const MANIFEST = "/work/.moku/tauri/src-tauri/Cargo.toml";
+  const TARGET_DIR = "/cache/moku-native/game/target";
+
+  it("cleans only the named packages of the host release profile, one -p each", () => {
+    // Bug caught: a bare `cargo clean` (no -p) wipes the whole shared target — a 30-minute rebuild.
+    expect(
+      cargoCleanArgv({
+        manifestPath: MANIFEST,
+        targetDir: TARGET_DIR,
+        packages: ["app", "tauri-plugin-moku-shell"]
+      })
+    ).toEqual([
+      "cargo",
+      "clean",
+      "--manifest-path",
+      MANIFEST,
+      "--target-dir",
+      TARGET_DIR,
+      "--release",
+      "-p",
+      "app",
+      "-p",
+      "tauri-plugin-moku-shell"
+    ]);
+  });
+
+  it("adds --target <triple> before the -p list when a triple is given", () => {
+    // Bug caught: without --target the android triple directory keeps the stale artifacts.
+    expect(
+      cargoCleanArgv({
+        manifestPath: MANIFEST,
+        targetDir: TARGET_DIR,
+        packages: ["app"],
+        triple: "aarch64-linux-android"
+      })
+    ).toEqual([
+      "cargo",
+      "clean",
+      "--manifest-path",
+      MANIFEST,
+      "--target-dir",
+      TARGET_DIR,
+      "--release",
+      "--target",
+      "aarch64-linux-android",
+      "-p",
+      "app"
+    ]);
+  });
+
+  it("treats an explicit undefined triple like a host clean", () => {
+    // Bug caught: `--target undefined` leaking into the argv when a caller passes triple: undefined.
+    expect(
+      cargoCleanArgv({
+        manifestPath: MANIFEST,
+        targetDir: TARGET_DIR,
+        packages: ["app"],
+        triple: undefined
+      })
+    ).not.toContain("--target");
   });
 });
 

@@ -4,7 +4,7 @@
 /* eslint-disable sonarjs/no-hardcoded-passwords -- the dev-output scrub test feeds a fake
    secret through the pipeline ON PURPOSE and asserts it comes out masked (same posture as
    scrub.test.ts). */
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -136,6 +136,26 @@ function createSpawnRecorder(): SpawnRecorder {
   };
   return { spawn, calls };
 }
+
+/** A mock ctx wired to `spawnImpl`, optionally with a different `projectDir`. */
+function ctxWith(spawnImpl: SpawnFn, projectDir?: string): TauriContext {
+  return createMockCtx({
+    ...(projectDir === undefined ? {} : { global: { ...createMockCtx().global, projectDir } }),
+    config: {
+      spawnImpl,
+      nodePath: "/usr/bin/node",
+      readiness: { intervalMs: 1, timeoutMs: 50 }
+    }
+  });
+}
+
+/** `rustc -V` output padded with blank lines, whitespace and a trailing extra line. */
+const spawnRustcOutput: SpawnFn = async () => ({
+  code: 0,
+  signal: null,
+  stdout: "\n  rustc 1.91.0 (f8297e351 2025-10-28)  \nextra line\n",
+  stderr: ""
+});
 
 describe("createTauriApi", () => {
   it("icon() resolves a RunResult on a zero exit", async () => {
@@ -404,6 +424,129 @@ describe("createTauriApi", () => {
     const api = createTauriApi(ctx);
 
     await expect(api.getVersion()).resolves.toBeUndefined();
+  });
+
+  describe("cargoClean()", () => {
+    const manifestPath = path.join("/work/.moku/tauri", "src-tauri", "Cargo.toml");
+    const targetDir = "/cache/moku-native/game/target";
+
+    it("spawns cargo clean in the manifest's directory, not the project dir", async () => {
+      // Bug caught: running in runCwd() makes cargo pick the wrong rust-toolchain / config.toml.
+      const { spawn, calls } = createSpawnRecorder();
+
+      await createTauriApi(ctxWith(spawn)).cargoClean({
+        manifestPath,
+        targetDir,
+        packages: ["app", "tauri-plugin-moku-shell"],
+        triple: "aarch64-linux-android"
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.cwd).toBe(path.dirname(manifestPath));
+      expect(calls[0]?.cmd).toEqual([
+        "cargo",
+        "clean",
+        "--manifest-path",
+        manifestPath,
+        "--target-dir",
+        targetDir,
+        "--release",
+        "--target",
+        "aarch64-linux-android",
+        "-p",
+        "app",
+        "-p",
+        "tauri-plugin-moku-shell"
+      ]);
+    });
+
+    it("resolves a zero result without spawning when there are no packages", async () => {
+      // Bug caught: `cargo clean` with no -p would wipe the whole shared target.
+      const { spawn, calls } = createSpawnRecorder();
+
+      const result = await createTauriApi(ctxWith(spawn)).cargoClean({
+        manifestPath,
+        targetDir,
+        packages: []
+      });
+
+      expect(result).toEqual({ code: 0, stdout: "", stderr: "", durationMs: 0 });
+      expect(calls).toHaveLength(0);
+    });
+
+    it("throws a classified TauriError on a non-zero exit", async () => {
+      // Bug caught: a failed clean swallowed — the build would ship a stale shell.
+      const api = createTauriApi(ctxWith(spawnCompileFailure));
+
+      await expect(
+        api.cargoClean({ manifestPath, targetDir, packages: ["app"] })
+      ).rejects.toMatchObject({
+        kind: "compile-failed"
+      });
+    });
+
+    it("scrubs the output of a successful clean", async () => {
+      // Bug caught: cargoClean bypassing run() and leaking secrets in its output.
+      const api = createTauriApi(
+        ctxWith(fakeSpawnResolving({ code: 0, stdout: "APPLE_PASSWORD=hunter2 removed 12 files" }))
+      );
+
+      const result = await api.cargoClean({ manifestPath, targetDir, packages: ["app"] });
+
+      expect(result.stdout).not.toContain("hunter2");
+    });
+  });
+
+  describe("rustcVersion()", () => {
+    it("returns the first non-empty trimmed stdout line of `rustc -V`", async () => {
+      // Bug caught: returning the raw stdout (trailing newline / extra lines) breaks stamp equality.
+      await expect(createTauriApi(ctxWith(spawnRustcOutput)).rustcVersion()).resolves.toBe(
+        "rustc 1.91.0 (f8297e351 2025-10-28)"
+      );
+    });
+
+    it("returns undefined on a non-zero exit instead of throwing", async () => {
+      // Bug caught: a missing rustc crashing the build instead of skipping the stamp check.
+      await expect(
+        createTauriApi(ctxWith(spawnCompileFailure)).rustcVersion()
+      ).resolves.toBeUndefined();
+    });
+
+    it("returns undefined when the spawn rejects", async () => {
+      // Bug caught: ENOENT (no rustc on PATH) surfacing as a rejection.
+      await expect(
+        createTauriApi(ctxWith(spawnUnavailable)).rustcVersion()
+      ).resolves.toBeUndefined();
+    });
+
+    it("returns undefined when a successful run prints nothing", async () => {
+      // Bug caught: returning "" as a version — an empty stamp would read as a real toolchain.
+      await expect(
+        createTauriApi(ctxWith(fakeSpawnResolving({ code: 0, stdout: "  \n" }))).rustcVersion()
+      ).resolves.toBeUndefined();
+    });
+
+    it("runs rustc -V in <projectDir>/src-tauri when it exists (rustup picks the toolchain by cwd)", async () => {
+      // Bug caught: probing in the consumer's cwd reports a different toolchain than the build uses.
+      const projectDir = mkdtempSync(path.join(tmpdir(), "moku-native-tauri-rustc-"));
+      mkdirSync(path.join(projectDir, "src-tauri"));
+      const { spawn, calls } = createSpawnRecorder();
+
+      await createTauriApi(ctxWith(spawn, projectDir)).rustcVersion();
+
+      expect(calls[0]?.cmd).toEqual(["rustc", "-V"]);
+      expect(calls[0]?.cwd).toBe(path.join(projectDir, "src-tauri"));
+    });
+
+    it("falls back to the run cwd when src-tauri does not exist yet", async () => {
+      // Bug caught: spawning into a missing directory fails with a bare ENOENT.
+      const projectDir = mkdtempSync(path.join(tmpdir(), "moku-native-tauri-rustc-"));
+      const { spawn, calls } = createSpawnRecorder();
+
+      await createTauriApi(ctxWith(spawn, projectDir)).rustcVersion();
+
+      expect(calls[0]?.cwd).toBe(projectDir);
+    });
   });
 
   it("dev() scrubs every output line before it reaches onOutput or the log", async () => {

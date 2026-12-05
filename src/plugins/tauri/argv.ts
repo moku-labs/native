@@ -132,6 +132,43 @@ export function mobileInitArgv(
 }
 
 /**
+ * Builds the argv for `cargo clean` limited to named packages of the release profile —
+ * the surgical clean the shared Rust target needs when another copy built different JS
+ * into the local crates. Unlike every tauri verb it is a plain `cargo` invocation
+ * (no node/tauri.js prefix).
+ *
+ * @param opts - Clean options.
+ * @param opts.manifestPath - Absolute path of the `Cargo.toml` the clean runs against.
+ * @param opts.targetDir - The (shared) cargo target directory to clean inside.
+ * @param opts.packages - Package names to clean, one `-p` each.
+ * @param opts.triple - Cross-compile triple (`--target`); omitted cleans the host directory.
+ * @returns The full `["cargo", "clean", ...]` argv tuple.
+ * @example
+ * ```ts
+ * cargoCleanArgv({ manifestPath: "/w/src-tauri/Cargo.toml", targetDir: "/c/target", packages: ["app"] });
+ * // ["cargo", "clean", "--manifest-path", "/w/src-tauri/Cargo.toml", "--target-dir", "/c/target", "--release", "-p", "app"]
+ * ```
+ */
+export function cargoCleanArgv(opts: {
+  manifestPath: string;
+  targetDir: string;
+  packages: readonly string[];
+  triple?: string | undefined;
+}): readonly string[] {
+  return [
+    "cargo",
+    "clean",
+    "--manifest-path",
+    opts.manifestPath,
+    "--target-dir",
+    opts.targetDir,
+    "--release",
+    ...(opts.triple ? ["--target", opts.triple] : []),
+    ...opts.packages.flatMap(name => ["-p", name])
+  ];
+}
+
+/**
  * Builds the argv for `tauri info` — the CLI presence/version probe used by `doctor`.
  *
  * @param nodePath - Resolved `node` binary path.

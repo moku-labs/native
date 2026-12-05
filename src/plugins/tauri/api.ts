@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { TauriRunner } from "../../config";
-import { buildArgv, devArgv, iconArgv, infoArgv, mobileInitArgv } from "./argv";
+import { buildArgv, cargoCleanArgv, devArgv, iconArgv, infoArgv, mobileInitArgv } from "./argv";
 import { type DevOrchestrationDeps, fetchReadinessProbe, startDev } from "./dev";
 import { classify } from "./errors";
 import { resolveNodePath, resolveTauriJsPath } from "./resolve";
@@ -63,6 +63,7 @@ export function createTauriApi(ctx: TauriContext): Api {
    * @param hooks.onOutput - Called with each scrubbed output line.
    * @param hooks.onTick - Called with each parsed compile-progress tick.
    * @param hooks.env - Extra child environment; omitted, the spawn call carries no `env` key.
+   * @param hooks.cwd - Directory to spawn in; omitted, {@link runCwd} decides.
    * @returns The completed run's result.
    * @throws {Error} A classified `TauriError` on a non-zero exit.
    */
@@ -72,6 +73,7 @@ export function createTauriApi(ctx: TauriContext): Api {
       onOutput?: ((line: string) => void) | undefined;
       onTick?: ((tick: CompileTick) => void) | undefined;
       env?: Readonly<Record<string, string>> | undefined;
+      cwd?: string | undefined;
     }
   ): Promise<RunResult> {
     // Monotonic reading: a wall-clock step (NTP) must never yield a negative duration.
@@ -94,7 +96,7 @@ export function createTauriApi(ctx: TauriContext): Api {
     const env = hooks?.env;
     const result = await spawnFn({
       cmd,
-      cwd: runCwd(),
+      cwd: hooks?.cwd ?? runCwd(),
       onLine: handleLine,
       ...(env === undefined ? {} : { env })
     });
@@ -255,6 +257,43 @@ export function createTauriApi(ctx: TauriContext): Api {
       } catch {
         // Absence is `undefined` (D-014): an uninvokable CLI has no version to report,
         // and a bare `return` is exactly that value.
+        return;
+      }
+    },
+
+    /**
+     * Implements {@link Api.cargoClean}.
+     *
+     * @param opts - See {@link Api.cargoClean}.
+     * @returns See {@link Api.cargoClean}.
+     */
+    async cargoClean(opts) {
+      // Nothing to clean: never spawn (a `cargo clean` without -p would wipe the whole target).
+      if (opts.packages.length === 0) {
+        return { code: 0, stdout: "", stderr: "", durationMs: 0 };
+      }
+      return run(cargoCleanArgv(opts), { cwd: path.dirname(opts.manifestPath) });
+    },
+
+    /**
+     * Implements {@link Api.rustcVersion}.
+     *
+     * @returns See {@link Api.rustcVersion}.
+     */
+    async rustcVersion() {
+      // rustup chooses the toolchain by cwd: probe where the build compiles.
+      const crateDirectory = path.join(ctx.global.projectDir, "src-tauri");
+      try {
+        const result = await run(["rustc", "-V"], {
+          cwd: existsSync(crateDirectory) ? crateDirectory : runCwd()
+        });
+        const firstLine = result.stdout
+          .split("\n")
+          .map(line => line.trim())
+          .find(line => line.length > 0);
+        return firstLine;
+      } catch {
+        // Absence is `undefined`: no rustc (or a failing one) means no version to stamp.
         return;
       }
     },

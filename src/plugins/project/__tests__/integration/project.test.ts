@@ -599,6 +599,18 @@ describe("complex tier: project plugin (integration)", () => {
       );
     });
 
+    it("getLocalCrates reads the manifest generate wrote under projectDir (bug: the build cleans packages of another tree than the one it compiles)", async () => {
+      const app = createTestApp();
+      await app.project.generate({ target: "macos" });
+
+      const result = await app.project.getLocalCrates();
+
+      expect(result).toEqual({
+        manifestPath: path.join(projectDir, "src-tauri", "Cargo.toml"),
+        packages: ["test-app"]
+      });
+    });
+
     it("patchMobileIcons wraps the Android icon with app.adaptiveIconInset; ios gets nothing", async () => {
       const mipmap = path.join(
         projectDir,
