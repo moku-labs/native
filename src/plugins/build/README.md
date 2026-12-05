@@ -88,14 +88,24 @@ and every config field stay as they were; there is no flag and no event.
   it to opt out — a person's own target wins), only where a cache root exists, only with a key.
   Otherwise the build is exactly as before: env holds only `MOKU_NATIVE_PROFILE`, no lock, no stamp, no
   extra spawn. The decision is logged once (`build:shared-target` at info, `:off` with a reason at debug).
-- **Lock.** `<cacheDir>/build.lock` (atomic `mkdir`, an `owner.json` with pid, host, project and start
-  time, re-read after writing) is held around the stamp, the owner clean, the build and the built-tree
-  checks, and released in `finally`. A lock is stale when its pid is dead on the same host, when it is
-  older than 12 hours, or when it never got an owner and is older than 60 seconds; a stale lock is taken
-  by an atomic rename, verified, and put back if it turned out to be someone else's live lock. A build
-  that waits says `waiting for the build in <dir> (pid N)` (or `waiting for another build (lock <path>)`)
-  once per distinct holder, as compile `progress` and at info; the wait counts in the compile duration
-  and has no timeout. Ctrl-C leaves the lock; the next build finds the dead pid and takes it.
+- **Lock.** `<cacheDir>/build.lock` is made by an atomic `mkdir`; its `owner.json` (pid, host, project,
+  start time and a random `nonce` per acquire) is written exclusively (`wx`) and re-read: a write that
+  finds an `owner.json` already there or the directory gone, or a re-read that is not our nonce, is
+  contention and goes back to the loop, never an error and never an overwrite. A loop turn that finds
+  our own nonce in `owner.json` holds the lock (a build never waits on itself). The lock is held around
+  the stamp, the `Cargo.lock` seed, the owner clean, the build and the built-tree checks, and released
+  in `finally` only while `owner.json` still carries our nonce; a release that throws is a warn and
+  never replaces the build's own error. A lock is stale when its pid is dead on the same host, when it
+  is older than 12 hours, or when it never got an owner and is older than 60 seconds. A stale lock is
+  taken under a second lock, `build.lock.takeover` (atomic `mkdir`; busy → wait one poll; one older than
+  60 seconds is a dead taker's and is removed first): holding it, the taker re-reads `owner.json` and
+  removes `build.lock` only if it is still exactly the owner judged stale, then frees the takeover lock
+  and retries. `build.lock` is never renamed, and no live lock is moved or removed by anyone but its
+  owner. A build that waits says `waiting for the build in <dir> (pid N)` (or `waiting for another
+  build (lock <path>)`) once per distinct holder, as compile `progress` and at info; the wait counts in
+  the compile duration and has no timeout. Ctrl-C leaves the lock; the next build finds the dead pid and
+  takes it. Before the lock, the real path of `<cacheDir>` must be strictly inside the cache root, so a
+  `<key>` symlinked elsewhere gets nothing written into it.
 - **Owner rule.** Cargo names a path package by its path relative to the workspace root, which is the
   same in every copy, so the copies share one slot for their own crates (the app, with the page embedded
   by `generate_context!`, and `tauri-plugin-moku-shell`, with its `include_str!` script) and file times
@@ -110,7 +120,8 @@ and every config field stay as they were; there is no flag and no event.
   `rustc` that cannot be probed leaves the stamp alone. The removal is guarded: the target must really
   sit inside the cache root (`project.resolveDerivedPath`), else `[native] Refusing to reset the shared
   Rust cache at "<path>".` — a `<key>` that is a symlink elsewhere is never wiped.
-- **Cargo.lock.** A copy with no `src-tauri/Cargo.lock` starts from `<cacheDir>/Cargo.lock`; after a
+- **Cargo.lock.** A copy with no `src-tauri/Cargo.lock` starts from `<cacheDir>/Cargo.lock` — seeded
+  before the owner clean, since `cargo clean -p` would write a freshly resolved lock first; after a
   successful build the copy's lock is saved there. A copy that has its own keeps it. Both are plain
   copies and only warn when they fail — it is an optimisation.
 - **Delete it by hand.** `rm -rf ~/Library/Caches/moku-native/<key>` (or the whole root); the next build

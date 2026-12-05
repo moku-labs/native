@@ -1,22 +1,30 @@
 /**
  * @file build plugin — the lock around everything that touches the shared Rust cache. One
- * build at a time per game: an atomic `mkdir` makes the lock, `owner.json` names the holder, and
- * a lock whose holder is gone is taken over by an atomic rename, so two waiting builds can
- * never both believe they took it.
+ * build at a time per game: an atomic `mkdir` makes the lock, `owner.json` (written exclusively,
+ * with a random nonce) names the holder, and a lock whose holder is gone is removed only under a
+ * second lock, `build.lock.takeover`, and only while it still holds exactly the owner judged
+ * stale. No live lock is ever moved or removed by anyone but its owner; `build.lock` is never
+ * renamed.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { SharedTargetSeams } from "./types";
 
 /** The file inside the lock directory that names the build holding it. */
 const OWNER_FILE = "owner.json";
 
+/** The suffix of the directory that serialises takeovers of a stale lock. */
+const TAKEOVER_SUFFIX = ".takeover";
+
 /** A lock older than this is stale whatever its pid says — the ceiling against a reused pid. */
 const STALE_AFTER_MS = 12 * 60 * 60 * 1000;
 
-/** A lock directory without a readable owner is given this long to get its `owner.json`. */
-const OWNERLESS_GRACE_MS = 60 * 1000;
+/**
+ * A lock directory without a readable owner is given this long to get its `owner.json`; a
+ * takeover directory this old belongs to a taker that died mid-takeover.
+ */
+const GRACE_MS = 60 * 1000;
 
 /** The build holding a lock, as written to `owner.json`. */
 export type LockOwner = {
@@ -26,6 +34,12 @@ export type LockOwner = {
   projectDir: string;
   /** The wall-clock time the holder acquired the lock, in epoch milliseconds. */
   startedAt: number;
+  /**
+   * Random hex, new for every acquire: the holder's identity. Two acquires of one process in the
+   * same millisecond share pid and start time, never the nonce. Absent in a record of another
+   * writer, which then is never "ours".
+   */
+  nonce?: string;
 };
 
 /** A held lock. */
@@ -33,6 +47,17 @@ export type BuildLock = {
   /** Removes the lock directory, but only while `owner.json` still names this holder. */
   release(): Promise<void>;
 };
+
+/**
+ * A critical moment of an acquire, where a test can hold one acquirer still to stage a race:
+ * `created` (its `mkdir` succeeded, `owner.json` not yet written), `written` (before the
+ * re-read), `contended` (the lock was not won this turn), `stale` (the holder was judged gone,
+ * before the takeover) and `reread` (holding the takeover lock, before re-reading the owner).
+ */
+export type LockStep = "created" | "written" | "contended" | "stale" | "reread";
+
+/** The hook awaited at each {@link LockStep}. */
+type Probe = (step: LockStep) => Promise<void>;
 
 /** What {@link acquireBuildLock} needs: where the lock is, who asks, and how to tell the user. */
 export type AcquireInput = {
@@ -44,7 +69,20 @@ export type AcquireInput = {
   seams: SharedTargetSeams;
   /** Called once per distinct owner the acquirer has to wait for. */
   onWait(message: string): void;
+  /** Test seam: awaited at each critical moment of the acquire. The build passes none. */
+  probe?: Probe;
 };
+
+/** One reading of `owner.json`: its exact text (the takeover compares it) and the parsed owner. */
+type OwnerReading = {
+  /** The file's text, or `undefined` when it is missing. */
+  text: string | undefined;
+  /** The owner, or `undefined` when the file is missing or unparsable. */
+  owner: LockOwner | undefined;
+};
+
+/** What one turn of the acquire loop decided after the lock was not won. */
+type Move = { move: "held" | "retry" | "poll" } | { move: "wait"; owner: LockOwner | undefined };
 
 /**
  * Reads the error code of a failed filesystem call.
@@ -65,53 +103,79 @@ export function errorCode(error: unknown): string | undefined {
  * Narrows parsed JSON to a lock owner, field by field.
  *
  * @param value - The parsed `owner.json`.
- * @returns The owner, or `undefined` when any field is missing or of the wrong type.
+ * @returns The owner, or `undefined` when a required field is missing or of the wrong type.
  * @example
  * ```ts
- * toOwner({ pid: 4, hostname: "h", projectDir: "/p", startedAt: 1 }); // the same object
+ * toOwner({ pid: 4, hostname: "h", projectDir: "/p", startedAt: 1, nonce: "9f" }); // the same object
  * ```
  */
 function toOwner(value: unknown): LockOwner | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { pid, hostname, projectDir, startedAt } = value as Record<string, unknown>;
+  const { pid, hostname, projectDir, startedAt, nonce } = value as Record<string, unknown>;
   if (typeof pid !== "number" || typeof startedAt !== "number") return undefined;
   if (typeof hostname !== "string" || typeof projectDir !== "string") return undefined;
-  return { pid, hostname, projectDir, startedAt };
+  const owner: LockOwner = { pid, hostname, projectDir, startedAt };
+  if (typeof nonce === "string") owner.nonce = nonce;
+  return owner;
 }
 
 /**
  * Reads the owner a lock directory names.
  *
  * @param lockDirectory - The lock directory.
- * @returns The owner, or `undefined` when the file is missing or unparsable.
+ * @returns The file's text and the parsed owner; both `undefined` when the file is missing.
  * @example
  * ```ts
- * await readOwner("/cache/game-1/build.lock"); // { pid: 4242, hostname: "mac", ... }
+ * await readOwner("/cache/game-1/build.lock"); // { text: '{"pid":4242,...}', owner: { pid: 4242, ... } }
  * ```
  */
-async function readOwner(lockDirectory: string): Promise<LockOwner | undefined> {
+async function readOwner(lockDirectory: string): Promise<OwnerReading> {
+  let text: string;
   try {
-    return toOwner(JSON.parse(await readFile(path.join(lockDirectory, OWNER_FILE), "utf8")));
+    text = await readFile(path.join(lockDirectory, OWNER_FILE), "utf8");
   } catch {
-    return undefined;
+    return { text: undefined, owner: undefined };
+  }
+  try {
+    return { text, owner: toOwner(JSON.parse(text)) };
+  } catch {
+    return { text, owner: undefined };
   }
 }
 
 /**
- * Tests whether two readings of a lock's owner describe the same holder: the same pid and
- * start time, or both missing.
+ * Tests whether an owner record is this acquirer's own: the same nonce.
  *
- * @param left - One reading.
- * @param right - The other reading.
- * @returns Whether they are the same holder.
+ * @param owner - The record read from `owner.json`, if any.
+ * @param ours - The record this acquirer wrote.
+ * @returns Whether the record is ours.
  * @example
  * ```ts
- * sameOwner(undefined, undefined); // true
+ * isOurs({ ...ours }, ours); // true
  * ```
  */
-function sameOwner(left: LockOwner | undefined, right: LockOwner | undefined): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return left.pid === right.pid && left.startedAt === right.startedAt;
+function isOurs(owner: LockOwner | undefined, ours: LockOwner): boolean {
+  return owner !== undefined && owner.nonce === ours.nonce;
+}
+
+/**
+ * Measures how long ago a directory was last modified.
+ *
+ * @param directory - The directory.
+ * @param seams - The clock.
+ * @returns The age in milliseconds, or `undefined` when the directory is gone.
+ * @example
+ * ```ts
+ * await ageOf("/cache/game-1/build.lock", seams); // 5000
+ * ```
+ */
+async function ageOf(directory: string, seams: SharedTargetSeams): Promise<number | undefined> {
+  try {
+    const { mtimeMs } = await stat(directory);
+    return seams.now() - mtimeMs;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -138,27 +202,27 @@ async function judgeLock(
     return seams.now() - owner.startedAt > STALE_AFTER_MS ? "stale" : "held";
   }
 
-  try {
-    const { mtimeMs } = await stat(lockDirectory);
-    return seams.now() - mtimeMs > OWNERLESS_GRACE_MS ? "stale" : "held";
-  } catch {
-    return "gone";
-  }
+  const age = await ageOf(lockDirectory, seams);
+  if (age === undefined) return "gone";
+  return age > GRACE_MS ? "stale" : "held";
 }
 
 /**
- * Tries to create the lock: an atomic `mkdir`, then `owner.json`, then a re-read of it.
+ * Tries to create the lock: an atomic `mkdir`, then `owner.json` written exclusively (`wx`),
+ * then a re-read of it. An `owner.json` already there (another creator's late write) or a
+ * directory that vanished before the write is contention, never an error and never an overwrite.
  *
  * @param lockDirectory - The lock directory.
  * @param ours - The owner record this acquirer writes.
- * @returns `true` when the lock is ours, `false` when it is held or was taken from under us.
- * @throws {Error} Any filesystem failure but "the directory exists".
+ * @param probe - The test hook.
+ * @returns `true` when the lock is ours, `false` when it is held or was lost.
+ * @throws {Error} Any filesystem failure but contention (permissions, a read-only cache).
  * @example
  * ```ts
- * await tryCreate("/cache/game-1/build.lock", owner); // true
+ * await tryCreate("/cache/game-1/build.lock", ours, probe); // true
  * ```
  */
-async function tryCreate(lockDirectory: string, ours: LockOwner): Promise<boolean> {
+async function tryCreate(lockDirectory: string, ours: LockOwner, probe: Probe): Promise<boolean> {
   try {
     await mkdir(lockDirectory);
   } catch (error) {
@@ -166,51 +230,89 @@ async function tryCreate(lockDirectory: string, ours: LockOwner): Promise<boolea
     throw error;
   }
 
-  await writeFile(path.join(lockDirectory, OWNER_FILE), JSON.stringify(ours), "utf8");
-  // Re-read: a takeover racing the write may have moved this very directory away.
-  return sameOwner(await readOwner(lockDirectory), ours);
+  await probe("created");
+  try {
+    await writeFile(path.join(lockDirectory, OWNER_FILE), JSON.stringify(ours), {
+      encoding: "utf8",
+      flag: "wx"
+    });
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "EEXIST" || code === "ENOENT") return false;
+    throw error;
+  }
+
+  await probe("written");
+  const { owner } = await readOwner(lockDirectory);
+  return isOurs(owner, ours);
 }
 
 /**
- * Takes a stale lock by renaming it away — atomic, so of two takers exactly one succeeds. The
- * moved directory is then checked: when it names another holder than the one judged stale (a
- * fresh lock slipped in between the judgement and the rename), it is put back, untouched, and the
- * caller looks at it again as the live lock it is. When the rename finds nothing, someone else
- * won the takeover and the caller simply tries again.
+ * Takes the takeover lock, `build.lock.takeover`, by an atomic `mkdir`. One older than the
+ * grace minute was left by a taker that died mid-takeover and is removed first.
  *
- * @param lockDirectory - The lock directory.
- * @param judged - The owner that was judged stale.
- * @param pid - This process's pid (part of the moved directory's name).
- * @returns Nothing; the caller retries the acquire.
+ * @param takeoverDirectory - The takeover lock directory.
+ * @param seams - The clock.
+ * @returns `"held"`, `"busy"` while another taker works, or `"retry"` when it vanished meanwhile.
+ * @throws {Error} Any filesystem failure but contention.
  * @example
  * ```ts
- * await takeOver("/cache/game-1/build.lock", deadOwner, 4242);
+ * await claimTakeover("/cache/game-1/build.lock.takeover", seams); // "held"
+ * ```
+ */
+async function claimTakeover(
+  takeoverDirectory: string,
+  seams: SharedTargetSeams
+): Promise<"held" | "busy" | "retry"> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await mkdir(takeoverDirectory);
+      return "held";
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+
+    const age = await ageOf(takeoverDirectory, seams);
+    if (age === undefined) return "retry";
+    if (age <= GRACE_MS || attempt > 0) return "busy";
+    await rm(takeoverDirectory, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Takes over a lock judged stale, serialised by the takeover lock: holding it, re-read
+ * `owner.json` and remove `build.lock` only when it still holds exactly the record judged stale
+ * (byte for byte, or missing both times). A fresh lock that slipped in meanwhile is left alone.
+ *
+ * @param lockDirectory - The lock directory.
+ * @param judged - The owner reading that was judged stale.
+ * @param seams - The clock.
+ * @param probe - The test hook.
+ * @returns `"retry"` to try the lock again at once, `"wait"` when another taker is at work.
+ * @example
+ * ```ts
+ * await takeOver("/cache/game-1/build.lock", deadOwnerReading, seams, probe); // "retry"
  * ```
  */
 async function takeOver(
   lockDirectory: string,
-  judged: LockOwner | undefined,
-  pid: number
-): Promise<void> {
-  const moved = `${lockDirectory}.stale-${pid}-${randomBytes(4).toString("hex")}`;
-  try {
-    await rename(lockDirectory, moved);
-  } catch (error) {
-    if (errorCode(error) === "ENOENT") return;
-    throw error;
-  }
+  judged: OwnerReading,
+  seams: SharedTargetSeams,
+  probe: Probe
+): Promise<"retry" | "wait"> {
+  const takeoverDirectory = `${lockDirectory}${TAKEOVER_SUFFIX}`;
+  const claim = await claimTakeover(takeoverDirectory, seams);
+  if (claim === "busy") return "wait";
+  if (claim === "retry") return "retry";
 
-  if (sameOwner(await readOwner(moved), judged)) {
-    await rm(moved, { recursive: true, force: true });
-    return;
-  }
-
-  // Not the lock we judged: put it back unless the path has been taken again meanwhile.
   try {
-    await rename(moved, lockDirectory);
-  } catch {
-    await rm(moved, { recursive: true, force: true });
+    await probe("reread");
+    const current = await readOwner(lockDirectory);
+    if (current.text === judged.text) await rm(lockDirectory, { recursive: true, force: true });
+  } finally {
+    await rm(takeoverDirectory, { recursive: true, force: true });
   }
+  return "retry";
 }
 
 /**
@@ -231,15 +333,15 @@ function waitMessage(lockDirectory: string, owner: LockOwner | undefined): strin
 
 /**
  * Builds the handle that releases a lock — and only while `owner.json` still names the
- * holder, so a lock that was taken over (a stale judgement, a reused pid) is never removed
- * out from under its new holder.
+ * holder (its nonce), so a lock that was taken over (a stale judgement, a reused pid) is never
+ * removed out from under its new holder.
  *
  * @param lockDirectory - The lock directory.
  * @param ours - The owner record written for this holder.
  * @returns The lock handle.
  * @example
  * ```ts
- * const lock = heldLock("/cache/game-1/build.lock", owner);
+ * const lock = heldLock("/cache/game-1/build.lock", ours);
  * await lock.release();
  * ```
  */
@@ -251,10 +353,44 @@ function heldLock(lockDirectory: string, ours: LockOwner): BuildLock {
      * @returns Nothing.
      */
     async release() {
-      if (!sameOwner(await readOwner(lockDirectory), ours)) return;
+      const { owner } = await readOwner(lockDirectory);
+      if (!isOurs(owner, ours)) return;
       await rm(lockDirectory, { recursive: true, force: true });
     }
   };
+}
+
+/**
+ * One turn of the acquire loop after the lock was not won: `owner.json` decides whether the lock
+ * is ours after all, gone (try again), stale (take it over) or held by a live build (wait).
+ *
+ * @param lockDirectory - The lock directory.
+ * @param ours - The owner record this acquirer wrote.
+ * @param seams - The clock, process table and host name.
+ * @param probe - The test hook.
+ * @returns `held` (ours), `retry` (try at once), `poll` (another taker works: wait one poll), or
+ *   `wait` with the live holder to announce.
+ * @example
+ * ```ts
+ * await nextMove("/cache/game-1/build.lock", ours, seams, probe); // { move: "retry" }
+ * ```
+ */
+async function nextMove(
+  lockDirectory: string,
+  ours: LockOwner,
+  seams: SharedTargetSeams,
+  probe: Probe
+): Promise<Move> {
+  const reading = await readOwner(lockDirectory);
+  if (isOurs(reading.owner, ours)) return { move: "held" };
+
+  const verdict = await judgeLock(lockDirectory, reading.owner, seams);
+  if (verdict === "gone") return { move: "retry" };
+  if (verdict === "held") return { move: "wait", owner: reading.owner };
+
+  await probe("stale");
+  const taken = await takeOver(lockDirectory, reading, seams, probe);
+  return { move: taken === "retry" ? "retry" : "poll" };
 }
 
 /**
@@ -267,34 +403,52 @@ function heldLock(lockDirectory: string, ours: LockOwner): BuildLock {
  * @param input - The lock path, the acquirer's project directory, the seams and the wait notice.
  * @returns The held lock.
  * @throws {Error} A filesystem failure other than contention (permissions, a read-only cache).
+ * @example
+ * ```ts
+ * const lock = await acquireBuildLock({
+ *   lockDirectory: "/Users/ann/Library/Caches/moku-native/memory-missing-9f2c41d07a3b/build.lock",
+ *   projectDir: "/games/memory-copy/.moku/tauri",
+ *   seams: realBuildSeams(ctx).sharedTarget,
+ *   // a live build in another copy holds it: "waiting for the build in /games/memory/.moku/tauri (pid 4242)"
+ *   onWait: message => ctx.log.info(message)
+ * });
+ * try {
+ *   await deps.tauri.build({ target: "android", env: { CARGO_TARGET_DIR: targetDir } });
+ * } finally {
+ *   await lock.release();
+ * }
+ * ```
  */
 export async function acquireBuildLock(input: AcquireInput): Promise<BuildLock> {
   const { lockDirectory, projectDir, seams, onWait } = input;
+  const probe: Probe = input.probe ?? (async () => {});
   const ours: LockOwner = {
     pid: seams.pid,
     hostname: seams.hostname(),
     projectDir,
-    startedAt: seams.now()
+    startedAt: seams.now(),
+    nonce: randomBytes(8).toString("hex")
   };
   const announced = new Set<string>();
   await mkdir(path.dirname(lockDirectory), { recursive: true });
 
   for (;;) {
-    if (await tryCreate(lockDirectory, ours)) return heldLock(lockDirectory, ours);
+    if (await tryCreate(lockDirectory, ours, probe)) return heldLock(lockDirectory, ours);
+    await probe("contended");
 
-    const owner = await readOwner(lockDirectory);
-    const verdict = await judgeLock(lockDirectory, owner, seams);
-    if (verdict === "gone") continue;
-    if (verdict === "stale") {
-      await takeOver(lockDirectory, owner, seams.pid);
-      continue;
-    }
+    const next = await nextMove(lockDirectory, ours, seams, probe);
+    if (next.move === "held") return heldLock(lockDirectory, ours);
+    if (next.move === "retry") continue;
 
-    // Held by a live build: say so once per holder, then look again.
-    const holder = owner === undefined ? "ownerless" : `${owner.pid}:${owner.startedAt}`;
-    if (!announced.has(holder)) {
-      announced.add(holder);
-      onWait(waitMessage(lockDirectory, owner));
+    if (next.move === "wait") {
+      // Held by a live build: say so once per holder, then look again.
+      const { owner } = next;
+      const holder =
+        owner === undefined ? "ownerless" : `${owner.pid}:${owner.startedAt}:${owner.nonce}`;
+      if (!announced.has(holder)) {
+        announced.add(holder);
+        onWait(waitMessage(lockDirectory, owner));
+      }
     }
     await seams.sleep(seams.pollMs);
   }

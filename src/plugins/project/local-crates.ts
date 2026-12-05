@@ -34,6 +34,20 @@ const PATH_DEPENDENCY = /^([\w-]+)\s*=\s*\{[^}]*\bpath\s*=\s*"[^"]*"/;
  *
  * @param manifest - The text of a generated `src-tauri/Cargo.toml`.
  * @returns The app package (when the manifest names one) followed by the sorted local crates.
+ * @example
+ * ```ts
+ * parseLocalCrates(
+ *   [
+ *     "[package]",
+ *     'name = "memory-missing"',
+ *     "[dependencies]",
+ *     'tauri = { version = "2" }',
+ *     'tauri-plugin-moku-shell = { path = "plugins/moku-shell" }',
+ *     'tauri-plugin-moku-purchases = { path = "plugins/moku-purchases" }'
+ *   ].join("\n")
+ * );
+ * // ["memory-missing", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"]
+ * ```
  */
 export function parseLocalCrates(manifest: string): readonly string[] {
   let table = "";
@@ -63,6 +77,14 @@ export function parseLocalCrates(manifest: string): readonly string[] {
  * @param projectDirectory - The generated project directory (`config.projectDir`).
  * @returns The absolute manifest path and the local package names.
  * @throws {Error} `[native]` when the manifest does not exist yet, with the way out.
+ * @example
+ * ```ts
+ * await readLocalCrates("/games/memory/.moku/tauri");
+ * // {
+ * //   manifestPath: "/games/memory/.moku/tauri/src-tauri/Cargo.toml",
+ * //   packages: ["memory-missing", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"]
+ * // }
+ * ```
  */
 export async function readLocalCrates(projectDirectory: string): Promise<LocalCrates> {
   const manifestPath = path.resolve(projectDirectory, "src-tauri", "Cargo.toml");

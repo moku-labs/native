@@ -173,6 +173,8 @@ export type Harness = {
   calls: string[];
   /** Set to make every `cargoClean` throw this error. */
   cleanFailure: { error: Error | undefined };
+  /** What a recorded `cargoClean` does on disk; replace it to act like real cargo. */
+  onClean: { run: (opts: { manifestPath: string }) => Promise<void> };
 };
 
 /** One build of the harness. */
@@ -207,6 +209,7 @@ export function createHarness(sandbox: Sandbox): Harness {
     ios: "aarch64-apple-ios"
   };
   const ok: RunResult = { code: 0, stdout: "", stderr: "", durationMs: 1 };
+  const onClean: Harness["onClean"] = { run: async () => {} };
 
   const onBuild: Harness["onBuild"] = {
     run: async opts => {
@@ -286,10 +289,15 @@ export function createHarness(sandbox: Sandbox): Harness {
           await onBuild.run(opts);
           return ok;
         },
-        cargoClean: async (opts: { packages: readonly string[]; triple?: string | undefined }) => {
+        cargoClean: async (opts: {
+          manifestPath: string;
+          packages: readonly string[];
+          triple?: string | undefined;
+        }) => {
           calls.push("cargoClean");
           if (cleanFailure.error !== undefined) throw cleanFailure.error;
           cleans.push({ copy, triple: opts.triple, packages: opts.packages });
+          await onClean.run(opts);
           return ok;
         },
         rustcVersion: async () => {
@@ -312,6 +320,7 @@ export function createHarness(sandbox: Sandbox): Harness {
     onBuild,
     environment,
     calls,
-    cleanFailure
+    cleanFailure,
+    onClean
   };
 }

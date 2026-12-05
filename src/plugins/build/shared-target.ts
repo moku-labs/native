@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { copyFile, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Target } from "../../config";
-import { acquireBuildLock } from "./build-lock";
+import { acquireBuildLock, type BuildLock } from "./build-lock";
 import { isStrictlyInside } from "./collect";
 import { emitPhase } from "./phase";
 import type { BuildContext, BuildDeps, BuildSeams, GitProbe } from "./types";
@@ -501,10 +501,35 @@ async function saveCargoLock(ctx: BuildContext, shared: SharedTarget): Promise<v
 }
 
 /**
- * Runs the build step inside the shared cache's lock: acquire the lock (waiting for another live
- * build, reported as compile progress), reset the cache if the toolchain changed, clean the
- * crates another copy built last, seed `Cargo.lock`, run the build, save `Cargo.lock`, and
- * release the lock whether the build passed or threw. With no shared cache the step simply runs.
+ * Releases the lock, logging a failure instead of throwing: a release that throws in `finally`
+ * would replace the build's own error, and after a passing build it would fail a finished build.
+ * A lock left behind is taken by the next build once this process is gone.
+ *
+ * @param ctx - The build pipeline's domain context.
+ * @param lock - The held lock.
+ * @param lockDirectory - The lock directory, for the log.
+ * @returns Nothing.
+ */
+async function releaseQuietly(
+  ctx: BuildContext,
+  lock: BuildLock,
+  lockDirectory: string
+): Promise<void> {
+  try {
+    await lock.release();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    ctx.log.warn("build:shared-target:lock-release", { lockDirectory, reason });
+  }
+}
+
+/**
+ * Runs the build step inside the shared cache's lock: refuse a cache directory that resolves out
+ * of the cache root (before anything is written), acquire the lock (waiting for another live
+ * build, reported as compile progress), reset the cache if the toolchain changed, seed
+ * `Cargo.lock`, clean the crates another copy built last, run the build, save `Cargo.lock`, and
+ * release the lock whether the build passed or threw (a failing release is a warn, never the
+ * build's error). With no shared cache the step simply runs.
  *
  * @param ctx - The build pipeline's domain context.
  * @param deps - The resolved project/tauri APIs.
@@ -514,7 +539,9 @@ async function saveCargoLock(ctx: BuildContext, shared: SharedTarget): Promise<v
  * @param input.target - The packaging target being built.
  * @param run - The step: `tauri build` plus the built-tree checks.
  * @returns Nothing.
- * @throws {Error} Whatever the stamp, the owner clean or `run` throws; the lock is released first.
+ * @throws {Error} `[native] Refusing to reset the shared Rust cache ...` when the cache directory
+ *   resolves outside the cache root; whatever the stamp, the owner clean or `run` throws (the lock
+ *   is released first).
  */
 export async function runWithSharedCache(
   ctx: BuildContext,
@@ -526,6 +553,12 @@ export async function runWithSharedCache(
   if (shared === undefined) {
     await run();
     return;
+  }
+
+  // Before the lock: a <key> that resolves out of the cache root gets nothing written into it.
+  const root = deps.project.resolveDerivedPath(shared.cacheRoot);
+  if (!isStrictlyInside(deps.project.resolveDerivedPath(shared.cacheDir), root)) {
+    throw refuseReset(shared.targetDir, shared.cacheRoot);
   }
 
   const lock = await acquireBuildLock({
@@ -544,11 +577,13 @@ export async function runWithSharedCache(
   });
   try {
     await ensureToolchainStamp(ctx, deps, shared, target);
-    await reconcileOwners(deps, shared);
+    // Seed before the owner clean: `cargo clean -p` resolves and writes a fresh Cargo.lock in a
+    // copy without one, which would then win over the cached lock.
     await seedCargoLock(ctx, shared);
+    await reconcileOwners(deps, shared);
     await run();
     await saveCargoLock(ctx, shared);
   } finally {
-    await lock.release();
+    await releaseQuietly(ctx, lock, path.join(shared.cacheDir, LOCK_DIRECTORY));
   }
 }

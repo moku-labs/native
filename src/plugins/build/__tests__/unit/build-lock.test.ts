@@ -2,11 +2,32 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:f
 import { mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acquireBuildLock, type LockOwner } from "../../build-lock";
+import { acquireBuildLock, type BuildLock, type LockOwner, type LockStep } from "../../build-lock";
 import { createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
 
 /** A 12 hour ceiling plus a minute, in milliseconds. */
 const OVER_TWELVE_HOURS = 12 * 60 * 60 * 1000 + 60_000;
+
+/** A promise the test opens by hand, to hold one acquirer at a critical moment. */
+type Gate = { promise: Promise<void>; open(): void };
+
+/** Does nothing: a gate's opener before its promise exists. */
+const noop = (): void => {};
+
+/** Creates a closed {@link Gate}. */
+const gate = (): Gate => {
+  let open = noop;
+  const promise = new Promise<void>(resolve => {
+    open = resolve;
+  });
+  return { promise, open };
+};
+
+/** One macrotask: lets every other acquirer's pending filesystem work run. */
+const tick = (): Promise<void> => new Promise<void>(resolve => setImmediate(resolve));
+
+/** Polls an acquirer may spend before the test calls it stuck (a self-wait spins forever). */
+const SPIN_LIMIT = 2000;
 
 /** The owner of a lock some other build wrote. */
 const owner = (overrides: Partial<LockOwner> = {}): LockOwner => ({
@@ -38,6 +59,9 @@ describe("acquireBuildLock (B3)", () => {
     const names = await readdir(path.dirname(lockDir));
     return names.filter(name => name.includes("stale"));
   };
+
+  /** The takeover lock beside the lock. */
+  const takeoverDir = (): string => `${lockDir}.takeover`;
 
   /** The pid `owner.json` names now. */
   const holderPid = async (): Promise<number> => {
@@ -196,7 +220,7 @@ describe("acquireBuildLock (B3)", () => {
     expect(waits).toEqual([]);
   });
 
-  it("takeover race: another build takes the dead holder's lock between the judgement and the rename → exactly one holder, the loser puts the live lock back and waits (bug: both builds believe they hold it)", async () => {
+  it("takeover race: another build takes the dead holder's lock between the judgement and the takeover → exactly one holder, the loser leaves the live lock untouched and waits (bug: both builds believe they hold it)", async () => {
     await plantLock(owner({ pid: 999 }));
     const rival = owner({ pid: 555, projectDir: "/games/rival", startedAt: Date.now() });
     const seen: string[] = [];
@@ -206,7 +230,7 @@ describe("acquireBuildLock (B3)", () => {
       if (pid === 999 && !raced) {
         raced = true;
         const dead = `${lockDir}.rival-moved`;
-        // synchronous swap, as the rival's rename + mkdir + write would be, observed by the loser
+        // synchronous swap, as the rival's takeover + mkdir + write would be, observed by the loser
         renameSync(lockDir, dead);
         mkdirSync(lockDir);
         writeFileSync(path.join(lockDir, "owner.json"), JSON.stringify(rival), "utf8");
@@ -289,5 +313,298 @@ describe("acquireBuildLock (B3)", () => {
     await rename(lockDir, `${lockDir}.moved`);
 
     await expect(lock.release()).resolves.toBeUndefined();
+  });
+  describe("races between acquirers (B3 revision 3: no live lock is ever moved or removed by anyone but its owner)", () => {
+    /** One concurrent acquirer: its pid and project, what it was told to wait for, its lock. */
+    type Racer = {
+      waits: string[];
+      lock: Promise<BuildLock>;
+      /** Set once `lock` resolved. */
+      held: { value: boolean };
+    };
+
+    /**
+     * Starts an acquirer with its own pid. Every pid but 999 is alive. Its sleep is one macrotask
+     * and gives up after {@link SPIN_LIMIT} polls, so a build waiting on itself fails the test.
+     */
+    const racer = (input: {
+      pid: number;
+      projectDir: string;
+      probe?: (step: LockStep) => Promise<void>;
+      onWait?: () => void;
+      onSleep?: () => void;
+    }): Racer => {
+      const waits: string[] = [];
+      const held = { value: false };
+      let polls = 0;
+      const lock = acquireBuildLock({
+        lockDirectory: lockDir,
+        projectDir: input.projectDir,
+        seams: createSeams(sandbox, {
+          pid: input.pid,
+          isAlive: pid => pid !== 999,
+          sleep: async () => {
+            polls += 1;
+            if (polls > SPIN_LIMIT) throw new Error(`pid ${input.pid} is stuck waiting`);
+            input.onSleep?.();
+            await tick();
+          }
+        }).sharedTarget,
+        onWait: message => {
+          waits.push(message);
+          input.onWait?.();
+        },
+        ...(input.probe === undefined ? {} : { probe: input.probe })
+      });
+      lock.then(
+        () => {
+          held.value = true;
+        },
+        () => {}
+      );
+      return { waits, lock, held };
+    };
+
+    it.each([
+      ["between its mkdir and its owner.json write", "created"],
+      ["between its owner.json write and the re-read", "written"]
+    ] as const)("two takers of one dead lock, the second acting %s of the first: exactly one holder, no self-wait, no ENOENT (bug: the winner waits 12 h on its own lock, or the compile phase fails on a raw ENOENT)", async (_label, moment: LockStep) => {
+      await plantLock(owner({ pid: 999 }));
+      const qJudged = gate();
+      const qGo = gate();
+      const qActing = gate();
+      const pMoved = gate();
+      const qWaiting = gate();
+      let qStale = false;
+      let pPaused = false;
+
+      // Q judges the dead lock stale, then stands still.
+      const q = racer({
+        pid: 200,
+        projectDir: "/games/q",
+        probe: async step => {
+          if (step === "stale" && !qStale) {
+            qStale = true;
+            qJudged.open();
+            await qGo.promise;
+          }
+          if (step === "reread") {
+            qActing.open();
+            await pMoved.promise;
+          }
+        },
+        onWait: () => qWaiting.open()
+      });
+      await qJudged.promise;
+
+      // P takes the dead lock; at `moment` Q runs its takeover against P's fresh lock.
+      const p = racer({
+        pid: 100,
+        projectDir: "/games/p",
+        probe: async step => {
+          if (step === moment && !pPaused) {
+            pPaused = true;
+            qGo.open();
+            await qActing.promise;
+          }
+          if (step === "contended" && pPaused) {
+            pMoved.open();
+            await qWaiting.promise;
+          }
+        }
+      });
+      p.lock.finally(() => pMoved.open()).catch(() => {});
+
+      const pLock = await p.lock;
+      await qWaiting.promise;
+
+      expect(p.waits).toEqual([]);
+      expect(await holderPid()).toBe(100);
+      expect(q.held.value).toBe(false);
+      expect(q.waits).toEqual(["waiting for the build in /games/p (pid 100)"]);
+
+      await pLock.release();
+      const qLock = await q.lock;
+      expect(await holderPid()).toBe(200);
+      expect(existsSync(takeoverDir())).toBe(false);
+      await qLock.release();
+    });
+
+    it("three acquirers: a taker that judged a dead lock stale never moves or removes the LIVE lock A took meanwhile, and C never writes into it (bug: two holders = two builds in one target = foreign JS)", async () => {
+      await plantLock(owner({ pid: 999 }));
+      const qJudged = gate();
+      const qGo = gate();
+      const qActing = gate();
+      const cActed = gate();
+      const qWaiting = gate();
+      const violations: string[] = [];
+      let aRecord = "";
+      let aHolding = false;
+      let qStale = false;
+
+      /** While A holds, its owner.json must be there, byte for byte. */
+      const checkA = async (): Promise<void> => {
+        if (!aHolding) return;
+        const text = await readFile(path.join(lockDir, "owner.json"), "utf8").catch(() => "gone");
+        if (text !== aRecord) violations.push(text);
+      };
+
+      const q = racer({
+        pid: 200,
+        projectDir: "/games/q",
+        probe: async step => {
+          if (step === "stale" && !qStale) {
+            qStale = true;
+            qJudged.open();
+            await qGo.promise;
+          }
+          if (step === "reread") {
+            qActing.open();
+            await cActed.promise;
+          }
+        },
+        onWait: () => qWaiting.open(),
+        onSleep: () => void checkA()
+      });
+      await qJudged.promise;
+
+      // A takes the dead lock and holds it.
+      const aLock = await racer({ pid: 100, projectDir: "/games/a" }).lock;
+      aRecord = await readFile(path.join(lockDir, "owner.json"), "utf8");
+      aHolding = true;
+
+      // Q goes for the takeover it judged earlier; at its critical moment C arrives.
+      qGo.open();
+      await qActing.promise;
+      const c = racer({
+        pid: 300,
+        projectDir: "/games/c",
+        probe: async step => {
+          if (step === "created") {
+            cActed.open();
+            await qWaiting.promise;
+          }
+        },
+        onWait: () => cActed.open(),
+        onSleep: () => void checkA()
+      });
+      await qWaiting.promise;
+      for (let index = 0; index < 20; index += 1) await tick();
+      await checkA();
+
+      expect(violations).toEqual([]);
+      expect(q.held.value).toBe(false);
+      expect(c.held.value).toBe(false);
+      expect(q.waits).toEqual(["waiting for the build in /games/a (pid 100)"]);
+      expect(c.waits).toEqual(["waiting for the build in /games/a (pid 100)"]);
+
+      aHolding = false;
+      await aLock.release();
+      const first = await Promise.race([q.lock, c.lock]);
+      const firstPid = await holderPid();
+      expect([q.held.value, c.held.value].filter(Boolean)).toHaveLength(1);
+      await first.release();
+      const second = await (firstPid === 200 ? c.lock : q.lock);
+      expect(await holderPid()).toBe(firstPid === 200 ? 300 : 200);
+      await second.release();
+      expect(existsSync(takeoverDir())).toBe(false);
+    });
+
+    it("two acquires of ONE process in the same millisecond: the second waits for the first, only the nonce tells them apart (bug: same pid and start time, both believe they hold)", async () => {
+      const now = 1_700_000_000_000;
+      const first = await acquire({ now: () => now });
+      let sleeps = 0;
+      const sleep = async () => {
+        sleeps += 1;
+        await first.release();
+      };
+
+      await acquire({ now: () => now, sleep });
+
+      expect(waits).toEqual(["waiting for the build in /games/b (pid 4242)"]);
+      expect(sleeps).toBe(1);
+      expect(await holderPid()).toBe(4242);
+    });
+
+    it("an owner.json already in the directory it just created is someone else's: contended, never overwritten (bug: a late write takes another creator's lock)", async () => {
+      let created = false;
+      const seen: string[] = [];
+      const probe = async (step: LockStep): Promise<void> => {
+        if (step !== "created" || created) return;
+        created = true;
+        await writeFile(
+          path.join(lockDir, "owner.json"),
+          JSON.stringify(owner({ pid: 555, projectDir: "/games/rival" })),
+          "utf8"
+        );
+      };
+      const sleep = async () => {
+        seen.push(await holderProject());
+        await rm(lockDir, { recursive: true });
+      };
+
+      await acquireBuildLock({
+        lockDirectory: lockDir,
+        projectDir: "/games/b",
+        seams: createSeams(sandbox, { sleep }).sharedTarget,
+        onWait: message => waits.push(message),
+        probe
+      });
+
+      expect(seen).toEqual(["/games/rival"]);
+      expect(waits).toEqual(["waiting for the build in /games/rival (pid 555)"]);
+      expect(await holderPid()).toBe(4242);
+    });
+
+    it("its fresh lock directory removed before owner.json is written: contended and retried, no ENOENT (bug: a raw ENOENT fails the compile phase)", async () => {
+      let created = false;
+      const probe = async (step: LockStep): Promise<void> => {
+        if (step !== "created" || created) return;
+        created = true;
+        await rm(lockDir, { recursive: true });
+      };
+
+      await acquireBuildLock({
+        lockDirectory: lockDir,
+        projectDir: "/games/b",
+        seams: createSeams(sandbox).sharedTarget,
+        onWait: message => waits.push(message),
+        probe
+      });
+
+      expect(await holderPid()).toBe(4242);
+      expect(waits).toEqual([]);
+    });
+
+    it("a takeover lock left by a dead taker (older than 60 s) is cleared and the dead lock is taken (bug: one crashed taker blocks every build forever)", async () => {
+      const now = 1_700_000_000_000;
+      await plantLock(owner({ pid: 999, startedAt: now - 1000 }));
+      await mkdir(takeoverDir());
+      await utimes(takeoverDir(), new Date(now - 120_000), new Date(now - 120_000));
+      const sleep = vi.fn(async () => {});
+
+      await acquire({ isAlive: () => false, now: () => now, sleep });
+
+      expect(await holderPid()).toBe(4242);
+      expect(existsSync(takeoverDir())).toBe(false);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
+    it("a young takeover lock is another taker at work: left alone, one poll waited, then the dead lock is taken (bug: two takers at once)", async () => {
+      const now = 1_700_000_000_000;
+      await plantLock(owner({ pid: 999, startedAt: now - 1000 }));
+      await mkdir(takeoverDir());
+      await utimes(takeoverDir(), new Date(now - 5000), new Date(now - 5000));
+      const seen: boolean[] = [];
+      const sleep = async () => {
+        seen.push(existsSync(takeoverDir()));
+        await rm(takeoverDir(), { recursive: true });
+      };
+
+      await acquire({ isAlive: () => false, now: () => now, sleep });
+
+      expect(seen).toEqual([true]);
+      expect(await holderPid()).toBe(4242);
+    });
   });
 });

@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AcquireInput, BuildLock } from "../../build-lock";
 import {
   ANDROID_PACKAGES,
   cacheDirOf,
@@ -15,6 +16,30 @@ import {
   RUSTC,
   type Sandbox
 } from "./shared-fixtures";
+
+/** What the lock wrapper below records, and the failure it adds to `release`. */
+const lockSpy = vi.hoisted(() => ({
+  acquired: [] as string[],
+  releaseFailure: undefined as Error | undefined
+}));
+
+// The real lock, wrapped: every acquire is recorded, and a release can be made to throw after it ran.
+vi.mock("../../build-lock", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../build-lock")>();
+  return {
+    ...actual,
+    acquireBuildLock: async (input: AcquireInput): Promise<BuildLock> => {
+      lockSpy.acquired.push(input.lockDirectory);
+      const lock = await actual.acquireBuildLock(input);
+      return {
+        release: async () => {
+          await lock.release();
+          if (lockSpy.releaseFailure !== undefined) throw lockSpy.releaseFailure;
+        }
+      };
+    }
+  };
+});
 
 /** The Cargo.lock of a copy's generated project. */
 const lockOf = (projectDir: string): string => path.join(projectDir, "src-tauri", "Cargo.lock");
@@ -58,6 +83,8 @@ describe("shared Rust cache", () => {
   };
 
   beforeEach(async () => {
+    lockSpy.acquired.length = 0;
+    lockSpy.releaseFailure = undefined;
     sandbox = await createSandbox();
     harness = createHarness(sandbox);
     const main = await createRepo(sandbox, "memory_missing");
@@ -328,7 +355,11 @@ describe("shared Rust cache", () => {
 
       expect(await readFile(precious, "utf8")).toBe("keep me");
       expect(harness.calls).not.toContain("build");
-      expect(existsSync(path.join(elsewhere, "build.lock"))).toBe(false);
+      // Refused before the lock: nothing ran, and nothing was ever created outside the root.
+      expect(lockSpy.acquired).toEqual([]);
+      expect(harness.calls).toEqual([]);
+      const outside = await readdir(elsewhere, { recursive: true });
+      expect(outside.toSorted()).toEqual(["target", path.join("target", "precious")]);
     });
   });
 
@@ -411,6 +442,34 @@ describe("shared Rust cache", () => {
       expect(harness.log.info).toHaveBeenCalledWith(message);
       expect(harness.buildEnvs).toHaveLength(1);
     });
+
+    it("a release that throws after a FAILED build is a warn, and the build's own error is what surfaces (bug: a lock hiccup hides why the build failed)", async () => {
+      harness.onBuild.run = async () => {
+        throw new Error("[native] gradle exploded");
+      };
+      lockSpy.releaseFailure = new Error("EACCES: permission denied, rmdir build.lock");
+
+      await expect(harness.build({ projectDir: copyA, target: "android" })).rejects.toThrow(
+        "gradle exploded"
+      );
+
+      expect(harness.log.warn).toHaveBeenCalledWith("build:shared-target:lock-release", {
+        lockDirectory: path.join(cacheDir, "build.lock"),
+        reason: "EACCES: permission denied, rmdir build.lock"
+      });
+    });
+
+    it("a release that throws after a PASSING build is a warn, not a failed build (bug: a finished build reported as failed)", async () => {
+      lockSpy.releaseFailure = new Error("EACCES: permission denied, rmdir build.lock");
+
+      await harness.build({ projectDir: copyA, target: "android" });
+
+      expect(harness.buildEnvs).toHaveLength(1);
+      expect(harness.log.warn).toHaveBeenCalledWith(
+        "build:shared-target:lock-release",
+        expect.objectContaining({ reason: "EACCES: permission denied, rmdir build.lock" })
+      );
+    });
   });
 
   describe("the shared Cargo.lock (B6)", () => {
@@ -424,6 +483,24 @@ describe("shared Rust cache", () => {
 
       await harness.build({ projectDir: copyA, target: "android" });
 
+      expect(seenByCargo).toBe("cached lock");
+    });
+
+    it("the seed comes before the owner clean: a cargo clean that writes a fresh Cargo.lock into a copy without one does not beat the cached lock (bug: cargo clean -p resolves anew and the shared lock is never used)", async () => {
+      await harness.build({ projectDir: copyA, target: "android" });
+      await writeFile(path.join(cacheDir, "Cargo.lock"), "cached lock", "utf8");
+      harness.onClean.run = async ({ manifestPath }) => {
+        const fresh = path.join(path.dirname(manifestPath), "Cargo.lock");
+        if (!existsSync(fresh)) await writeFile(fresh, "resolved by cargo clean", "utf8");
+      };
+      let seenByCargo = "";
+      harness.onBuild.run = async () => {
+        seenByCargo = await readFile(lockOf(copyB), "utf8");
+      };
+
+      await harness.build({ projectDir: copyB, target: "android" });
+
+      expect(harness.cleans).not.toHaveLength(0);
       expect(seenByCargo).toBe("cached lock");
     });
 
