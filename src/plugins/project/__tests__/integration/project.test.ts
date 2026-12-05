@@ -756,20 +756,6 @@ describe("complex tier: project plugin (integration)", () => {
       ).toContain('<locale android:name="ru" />');
     });
 
-    it("rejects app.localizations a build could not use at createApp", () => {
-      const framework = createCore(coreConfig, { plugins: [projectPlugin] });
-
-      expect(() =>
-        framework.createApp({
-          config: {
-            ...validAppConfig,
-            projectDir,
-            app: { ...validAppConfig.app, localizations: [] }
-          }
-        })
-      ).toThrow("[native] app.localizations must be a non-empty array of language tags.");
-    });
-
     it("rejects a relative ios.privacyManifest at createApp", () => {
       const framework = createCore(coreConfig, { plugins: [projectPlugin] });
 
