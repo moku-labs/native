@@ -16,9 +16,9 @@ import { baseGlobalConfig } from "./generators/fixtures";
 // ---------------------------------------------------------------------------
 
 describe("registryRows", () => {
-  it("has exactly 9 rows, one per CapabilityConfigMap key", () => {
+  it("has exactly 10 rows, one per CapabilityConfigMap key", () => {
     const rows = registryRows();
-    expect(rows).toHaveLength(9);
+    expect(rows).toHaveLength(10);
     expect(rows.map(row => row.name).toSorted()).toEqual(
       [
         "back",
@@ -26,6 +26,7 @@ describe("registryRows", () => {
         "deep-link",
         "haptics",
         "notification",
+        "opener",
         "purchases",
         "shell",
         "store",
@@ -112,6 +113,21 @@ describe("registryRows", () => {
     });
   });
 
+  it("opener is an all-targets plugin row granting open_url and the default url scope, not reveal-item-in-dir", () => {
+    expect(registryRows().find(row => row.name === "opener")).toEqual({
+      name: "opener",
+      npmPackage: "@tauri-apps/plugin-opener",
+      crate: "tauri-plugin-opener",
+      crateRange: "^2",
+      npmRange: "^2",
+      rustInit: "tauri_plugin_opener::init()",
+      cargoFeatures: [],
+      permissions: ["opener:allow-open-url", "opener:allow-default-urls"],
+      platforms: ["macos", "windows", "linux", "ios", "android"],
+      confidence: "high"
+    });
+  });
+
   it("purchases is an Android-only generated crate granting moku-purchases:default (bug: an iOS build tries to link a crate with no iOS side)", () => {
     expect(registryRows().find(row => row.name === "purchases")).toEqual({
       name: "purchases",
@@ -162,6 +178,7 @@ describe("unknownCapabilityError", () => {
       "deep-link",
       "back",
       "haptics",
+      "opener",
       "shell",
       "purchases"
     ]) {
@@ -196,7 +213,8 @@ describe("resolve", () => {
 
   it.each([
     "back",
-    "haptics"
+    "haptics",
+    "opener"
   ] as const)("resolves %s with no conf, plist or manifest need", name => {
     const resolved = resolve(name);
     expect(resolved.conf).toEqual({});

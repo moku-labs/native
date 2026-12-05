@@ -556,7 +556,7 @@ export type Api = {
    * ```ts
    * // Doctor walks the rows to compare pinned ranges with what is installed.
    * ctx.require(projectPlugin).getRegistryRows().map(row => row.name);
-   * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "shell", "purchases"]
+   * // ["store", "notification", "clipboard-manager", "tray", "deep-link", "back", "haptics", "opener", "shell", "purchases"]
    * ```
    */
   getRegistryRows(): ReadonlyArray<RegistryRow>;
