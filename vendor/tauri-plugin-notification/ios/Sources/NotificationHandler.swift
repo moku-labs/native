@@ -76,14 +76,29 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
   }
 
   func toActiveNotification(_ request: UNNotificationRequest) -> ActiveNotification {
-    let notificationRequest = notificationsMap[request.identifier]!
+    // notificationsMap only holds notifications shown by this process. A reminder scheduled by an
+    // earlier launch (tapped after a cold start, or arriving while the app is open) has no entry,
+    // so the request itself is the source of truth and the map only adds what content cannot
+    // carry (#3533).
+    let saved = notificationsMap[request.identifier]
+    let content = request.content
+    var attachments = saved?.attachments
+    if attachments == nil && !content.attachments.isEmpty {
+      attachments = content.attachments.map {
+        NotificationAttachment(id: $0.identifier, url: $0.url.absoluteString, options: nil)
+      }
+    }
     return ActiveNotification(
-      id: Int(request.identifier) ?? -1,
-      title: request.content.title,
-      body: request.content.body,
-      sound: notificationRequest.sound ?? "",
-      actionTypeId: request.content.categoryIdentifier,
-      attachments: notificationRequest.attachments
+      // The identifier is the notification id as a string; -1 when it is not a number, as in
+      // toPendingNotification.
+      id: saved?.id ?? Int(request.identifier) ?? -1,
+      title: content.title,
+      body: content.body,
+      // UNNotificationSound does not expose its name, so a sound is only known for notifications
+      // shown by this process.
+      sound: saved?.sound ?? "",
+      actionTypeId: content.categoryIdentifier,
+      attachments: attachments
     )
   }
 
