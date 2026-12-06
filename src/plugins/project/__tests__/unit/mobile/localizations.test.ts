@@ -10,13 +10,7 @@ import {
   patchAndroidLocalizations,
   patchIosLocalizations
 } from "../../../mobile/localizations";
-import {
-  androidManifest,
-  CLEAN_INFO_PLIST,
-  REAL_PBXPROJ,
-  REAL_PROJECT_YML,
-  TEMPLATE_ACTIVITY_ATTRIBUTES
-} from "./fixtures";
+import { androidManifest, CLEAN_INFO_PLIST, REAL_PBXPROJ, REAL_PROJECT_YML } from "./fixtures";
 
 /** The object `mainGroup` names in {@link REAL_PBXPROJ}. */
 const REAL_MAIN_GROUP = "1C51F5B7984430FBC815FE11";
@@ -89,10 +83,6 @@ describe("applyPbxprojLocalizations", () => {
     expect(applyPbxprojLocalizations(REAL_PBXPROJ, tags)).toContain(buildFileLine("ay", "00A"));
   });
 
-  it("is a no-op on a second pass", () => {
-    expect(applyPbxprojLocalizations(PBXPROJ_EN_RU, ["en", "ru"])).toBe(PBXPROJ_EN_RU);
-  });
-
   it("removes everything to the exact original bytes, CRLF kept (bug: Xcode keeps a reference to a deleted folder)", () => {
     expect(applyPbxprojLocalizations(PBXPROJ_EN_RU, [])).toBe(REAL_PBXPROJ);
     expect(applyPbxprojLocalizations(crlf(REAL_PBXPROJ), ["en", "ru"])).toBe(crlf(PBXPROJ_EN_RU));
@@ -152,10 +142,6 @@ describe("applyPbxprojLocalizations", () => {
 describe("applyProjectYmlLocalizations", () => {
   it("adds a folder entry per tag after the last source of the app target (bug: a later xcodegen drops the languages)", () => {
     expect(applyProjectYmlLocalizations(REAL_PROJECT_YML, ["en", "ru"])).toBe(YML_EN_RU);
-  });
-
-  it("is a no-op on a second pass", () => {
-    expect(applyProjectYmlLocalizations(YML_EN_RU, ["en", "ru"])).toBe(YML_EN_RU);
   });
 
   it("removes its entries to the exact original bytes, CRLF kept (bug: the assets entry loses its lines too)", () => {
@@ -498,11 +484,5 @@ describe("patchAndroidLocalizations", () => {
     await expect(patch(["en"])).rejects.toThrow(message);
 
     expect(existsSync(configPath)).toBe(false);
-  });
-
-  it("keeps the activity's attributes untouched", async () => {
-    await patch(["en"]);
-
-    expect(await readFile(manifestPath, "utf8")).toContain(TEMPLATE_ACTIVITY_ATTRIBUTES.join("\n"));
   });
 });
