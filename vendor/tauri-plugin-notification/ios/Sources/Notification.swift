@@ -228,16 +228,26 @@ func makeAttachmentOptions(_ options: NotificationAttachmentOptions) -> [AnyHash
   return opts
 }
 
+/// moku: reads the ISO-8601 time Rust sends (`2026-12-07T11:56:24.123Z`, any number of fraction
+/// digits, `Z` or a `+02:00` offset) as the instant it names. The fraction is dropped:
+/// a reminder needs whole seconds, and ISO8601DateFormatter rejects long fractions.
+func parseScheduleDate(_ date: String) -> Date? {
+  let withoutFraction = date.replacingOccurrences(
+    of: "\\.[0-9]+", with: "", options: .regularExpression)
+  let formatter = ISO8601DateFormatter()
+  formatter.formatOptions = [.withInternetDateTime]
+  return formatter.date(from: withoutFraction)
+}
+
 func handleScheduledNotification(_ schedule: NotificationSchedule) throws
   -> UNNotificationTrigger?
 {
   switch schedule {
   case .at(let date, let repeating):
-    let dateFormatter = DateFormatter()
-    dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-    dateFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"
-
-    if let at = dateFormatter.date(from: date) {
+    // moku: upstream parsed with a DateFormatter that had no time zone and a literal 'Z', so a
+    // UTC time was read as local time: east of UTC every near reminder became "in the past"
+    // (pastScheduledTime). Found on an iPhone, 2026-12-07.
+    if let at = parseScheduleDate(date) {
       let dateInfo = Calendar.current.dateComponents(in: TimeZone.current, from: at)
 
       if dateInfo.date! < Date() {
