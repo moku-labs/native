@@ -138,6 +138,18 @@ and every config field stay as they were; there is no flag and no event.
   does not have keep their owner. A repeat build in the same copy cleans nothing; the first build into
   an empty cache cleans nothing. Before the first `cargo clean`, `<target>/CACHEDIR.TAG` is written when
   missing (cargo refuses to clean a directory without it); an existing tag is never overwritten.
+- **TauriActivity.kt (android).** tauri's `build.rs` writes `mobile/android-codegen/*.kt` into the
+  app package's `generated/` directory, but it declares no `rerun-if-env-changed`: cargo reruns it only
+  when the template or the `TauriActivity.kt` it wrote last changes. In the shared cache that file is
+  another copy's, so a copy with a new `app.identifier` or a new worktree path got no
+  `TauriActivity.kt` and the Kotlin compile failed with `Unresolved reference 'TauriActivity'` (wry
+  declares its env vars and reruns, so its files were there). Under the lock, after the owner clean,
+  an android build writes those files itself (`tauri-activity.ts`): the template of the tauri version
+  in `Cargo.lock`, from `$CARGO_HOME/registry/src/*/tauri-<version>`, filled with the package line of
+  this identifier's `MainActivity.kt` — byte for byte what tauri writes — and only when the content
+  differs. No Rust recompiles. A tree without that `MainActivity.kt` or a project without `Cargo.lock`
+  is skipped (debug); a tauri version missing from the registry is a warn
+  (`build:tauri-activity:no-template`) and the build goes on as before.
 - **Stamp, pruning and reset.** `cache.json` in the toolchain directory holds
   `{ format, rustc, lastUsed }`; every build refreshes `lastUsed`. Under the lock, sibling toolchain
   directories whose `lastUsed` is more than 14 days old are removed — only entries that really sit
