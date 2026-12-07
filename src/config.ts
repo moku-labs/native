@@ -120,7 +120,19 @@ export type NativePhase = (typeof PHASE_ORDER)[number];
  */
 export type CapabilityConfigMap = {
   store: Record<string, never>;
-  notification: Record<string, never>;
+  /**
+   * Local notifications through a vendored, patched copy of `tauri-plugin-notification`
+   * (the page keeps `@tauri-apps/plugin-notification`). `icon` is the Android small status
+   * bar icon: a PNG path relative to the working directory, defaulting to the app icon
+   * source (`app.icon`). Android draws it as an alpha mask, so a white-on-transparent PNG is
+   * the right input. Read only on an android build; other targets ignore it.
+   *
+   * @example
+   * ```ts
+   * createApp({ config: { system: [{ name: "notification" }], capabilities: { notification: { icon: "art/bell.png" } } } });
+   * ```
+   */
+  notification: { icon?: string };
   "clipboard-manager": Record<string, never>;
   tray: Record<string, never>;
   "deep-link": { mode: "scheme"; scheme: string };

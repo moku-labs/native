@@ -63,7 +63,8 @@ describe("registryRows", () => {
       // tray is a cargo feature, back core permissions, shell and purchases generated local crates.
       if (["tray", "back", "shell", "purchases"].includes(row.name)) continue;
       expect(row.cargoFeatures).toEqual([]);
-      expect(row.crate).toBeDefined();
+      // notification is a vendored local crate that still has an npm package.
+      expect(row.crate !== undefined || row.localCrate !== undefined).toBe(true);
       expect(row.npmPackage).toBeDefined();
     }
   });
@@ -125,6 +126,20 @@ describe("registryRows", () => {
       permissions: ["opener:allow-open-url", "opener:allow-default-urls"],
       platforms: ["macos", "windows", "linux", "ios", "android"],
       confidence: "high"
+    });
+  });
+
+  it("notification is a vendored local crate behind the unchanged npm package, granting take_tap by name (bug: the crates.io crate ships unpatched Kotlin and Swift, or JS gets an ACL error on take_tap)", () => {
+    expect(registryRows().find(row => row.name === "notification")).toEqual({
+      name: "notification",
+      npmPackage: "@tauri-apps/plugin-notification",
+      npmRange: "^2",
+      localCrate: { name: "tauri-plugin-notification", directory: "plugins/notification" },
+      rustInit: "tauri_plugin_notification::init()",
+      cargoFeatures: [],
+      permissions: ["notification:default", "notification:allow-take-tap"],
+      platforms: ["macos", "windows", "linux", "ios", "android"],
+      confidence: "medium"
     });
   });
 
@@ -200,10 +215,18 @@ describe("resolve", () => {
     expect(resolved.manifest).toEqual([]);
   });
 
-  it("resolves notification", () => {
+  it("resolves notification to the local crate, with the take_tap grant and the icon name in its conf", () => {
     const resolved = resolve("notification");
-    expect(resolved.crate).toBe("tauri-plugin-notification");
-    expect(resolved.permissions).toContain("notification:default");
+    expect(resolved.crate).toBeUndefined();
+    expect(resolved.localCrate?.name).toBe("tauri-plugin-notification");
+    expect(resolved.permissions).toEqual(["notification:default", "notification:allow-take-tap"]);
+    expect(resolved.conf).toEqual({ icon: "moku_notification_icon" });
+  });
+
+  it("resolves notification to the same conf whatever its icon setting says (bug: the setting is a source path, it must never reach the conf)", () => {
+    expect(resolve("notification", { icon: "art/bell.png" }).conf).toEqual({
+      icon: "moku_notification_icon"
+    });
   });
 
   it("resolves clipboard-manager", () => {

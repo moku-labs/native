@@ -35,7 +35,13 @@ export default defineConfig({
     coverage: {
       provider: "istanbul",
       include: ["src/**/*.ts"],
-      exclude: ["src/**/types.ts", "src/**/types/**", "src/**/__tests__/**"],
+      exclude: [
+        "src/**/types.ts",
+        "src/**/types/**",
+        "src/**/__tests__/**",
+        // Generated data (the vendored notification crate as text), no logic.
+        "src/plugins/project/generators/notification/vendored.ts"
+      ],
       reporter: ["text", "lcov"],
       thresholds: { lines: 90, functions: 90, branches: 90, statements: 90 }
     }

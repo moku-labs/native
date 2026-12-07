@@ -75,6 +75,7 @@ describe("generateCapabilities", () => {
         "core:default",
         "store:default",
         "notification:default",
+        "notification:allow-take-tap",
         "clipboard-manager:allow-read-text",
         "clipboard-manager:allow-write-text",
         "core:tray:default",
@@ -100,6 +101,7 @@ describe("generateCapabilities", () => {
         "core:default",
         "store:default",
         "notification:default",
+        "notification:allow-take-tap",
         "clipboard-manager:allow-read-text",
         "clipboard-manager:allow-write-text",
         "deep-link:default"

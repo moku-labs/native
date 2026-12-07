@@ -22,7 +22,9 @@ export default [
       ".claude/**",
       ".planning/**",
       "node_modules/**",
-      "declarations.d.ts"
+      "declarations.d.ts",
+      "vendor/**",
+      "src/plugins/project/generators/notification/vendored.ts"
     ]
   },
 

@@ -7,6 +7,17 @@
 import path from "node:path";
 import type { MobileTarget, Target } from "../../config";
 
+/**
+ * The drawable name written to `plugins.notification.icon` in tauri.conf.json. The crate's
+ * Kotlin side resolves it as an Android drawable resource, which is the PNG written to
+ * {@link NOTIFICATION_ICON_FILE}. Kept here, away from the file reads of `notification-icon.ts`,
+ * so the registry stays data-only.
+ */
+export const NOTIFICATION_ICON_NAME = "moku_notification_icon";
+
+/** Where the icon PNG lands, relative to the crate directory: a density-less drawable. */
+export const NOTIFICATION_ICON_FILE = `android/src/main/res/drawable-nodpi/${NOTIFICATION_ICON_NAME}.png`;
+
 /** A desktop packaging target — the three that bundle through Cargo's release profile. */
 export type DesktopTarget = Exclude<Target, MobileTarget>;
 

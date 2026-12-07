@@ -31,7 +31,7 @@ function storeAgentRefusal(dist: string, file: string | undefined): Error {
 /**
  * The checks at the end of compile/bundle, before anything is collected: on android the
  * link of every generated plugin crate (the project plugin decides which ones the profile
- * composes: the shell, purchases), then the
+ * composes: the shell, purchases, notification), then the
  * page — a store build whose page carries the editor agent is refused; a debug or dev build
  * may carry it. They run after the full compile because tauri runs the web build inside
  * `tauri build`.

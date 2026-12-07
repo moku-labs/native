@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.4.16/schema.json",
   "files": {
-    "includes": ["src/**", "tests/**", "*.config.ts"]
+    "includes": [
+      "src/**",
+      "tests/**",
+      "*.config.ts",
+      "!vendor",
+      "!src/plugins/project/generators/notification/vendored.ts"
+    ]
   },
   "formatter": {
     "enabled": true,

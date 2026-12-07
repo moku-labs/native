@@ -3,13 +3,18 @@
  * the one pass that composes the configured capabilities for a target and profile.
  */
 import type { BuildProfile, CapabilityConfigMap, Config, Target } from "../../config";
+import { NOTIFICATION_ICON_NAME } from "./layout";
 import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types";
 
 /**
  * The ten capability registry rows (the first five spike (a), Tauri 2.9.x
  * source-verified 2026-07-03; `back` and `haptics` against Tauri 2.12.1; `opener` against
- * plugins-workspace v2, 2026-12-05). Six rows are backed by a real official Tauri plugin
- * (crate + npm package + Rust init). `tray` is a core Tauri CARGO FEATURE — it carries no
+ * plugins-workspace v2, 2026-12-05). Five rows are backed by a real official Tauri plugin
+ * from crates.io (crate + npm package + Rust init). `notification` is an official plugin
+ * too, but a vendored, patched copy of it (`generators/notification`, upstream 2.8.1) linked
+ * by path: it keeps its npm package and carries a `localCrate` instead of a `crate`; its
+ * `confidence: "medium"` holds until the device probe passes.
+ * `tray` is a core Tauri CARGO FEATURE — it carries no
  * crate, no npm package and no Rust init, only `cargoFeatures: ["tray-icon"]`, and its
  * `confidence: "low"` flags that divergence.
  * `back` is core permissions alone: its whole API ships in `@tauri-apps/api/app`.
@@ -34,15 +39,18 @@ const REGISTRY: readonly RegistryRow[] = [
   },
   {
     name: "notification",
+    // The official plugin, vendored and patched (vendor/tauri-plugin-notification, upstream
+    // 2.8.1): generated under projectDir, linked by path. The page keeps the npm package.
     npmPackage: "@tauri-apps/plugin-notification",
-    crate: "tauri-plugin-notification",
-    crateRange: "^2",
     npmRange: "^2",
+    localCrate: { name: "tauri-plugin-notification", directory: "plugins/notification" },
     rustInit: "tauri_plugin_notification::init()",
     cargoFeatures: [],
-    permissions: ["notification:default"],
+    // `take_tap` is granted here, not by the crate's default.toml: one place.
+    permissions: ["notification:default", "notification:allow-take-tap"],
     platforms: ["macos", "windows", "linux", "ios", "android"],
-    confidence: "high"
+    // Medium until the device probe (Android and iOS taps) passes.
+    confidence: "medium"
   },
   {
     name: "clipboard-manager",
@@ -218,10 +226,12 @@ export function assertKnownCapabilities(system: ReadonlyArray<{ name: string }>)
 }
 
 /**
- * Builds the tauri.conf.json `plugins.<name>` contribution for a resolved row. Only
- * deep-link carries consumer-supplied config in v1 (D-011: custom-scheme-only); every
- * other row contributes an EMPTY fragment, which the tauri-conf generator drops instead
- * of writing — those plugins deserialize their config slot as `unit` and reject a map.
+ * Builds the tauri.conf.json `plugins.<name>` contribution for a resolved row. Two rows
+ * carry config: deep-link carries consumer-supplied config in v1 (D-011: custom-scheme-only),
+ * and notification always names the drawable the icon is written to (the crate's config is
+ * an optional map, so desktop and iOS ignore it). Every other row contributes an EMPTY
+ * fragment, which the tauri-conf generator drops instead of writing — those plugins
+ * deserialize their config slot as `unit` and reject a map.
  *
  * @param row - The registry row being resolved.
  * @param config - Optional per-capability packaging parameters from `Config["capabilities"]`.
@@ -231,12 +241,14 @@ export function assertKnownCapabilities(system: ReadonlyArray<{ name: string }>)
  * ```ts
  * buildConfFragment(deepLinkRow, { mode: "scheme", scheme: "myapp" });
  * // { desktop: { schemes: ["myapp"] }, mobile: [{ scheme: ["myapp"], appLink: false }] }
+ * buildConfFragment(notificationRow, undefined); // { icon: "moku_notification_icon" }
  * ```
  */
 function buildConfFragment(
   row: RegistryRow,
   config: CapabilityConfigMap[keyof CapabilityConfigMap] | undefined
 ): TauriConfFragment {
+  if (row.name === "notification") return { icon: NOTIFICATION_ICON_NAME };
   if (row.name !== "deep-link") return {};
 
   const scheme = config && "scheme" in config ? config.scheme : undefined;
@@ -261,7 +273,8 @@ function buildConfFragment(
  * @throws {Error} When `name` is not in the registry, or deep-link is missing a scheme.
  * @example
  * ```ts
- * resolve("deep-link", { mode: "scheme", scheme: "myapp" });
+ * resolve("deep-link", { mode: "scheme", scheme: "myapp" }).conf;
+ * // { desktop: { schemes: ["myapp"] }, mobile: [{ scheme: ["myapp"], appLink: false }] }
  * ```
  */
 export function resolve<K extends keyof CapabilityConfigMap>(

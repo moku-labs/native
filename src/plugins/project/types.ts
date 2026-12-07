@@ -180,9 +180,11 @@ export type DebugKeystore = { readonly path: string | undefined; readonly create
  * One capability registry row — packaging metadata with per-row research confidence.
  * A row is backed by a real Tauri plugin (crate + npm package + Rust init), by a core
  * Tauri cargo feature (tray), by core permissions alone (back), or by a plugin crate this
- * plugin generates itself (shell, purchases: `localCrate`), so every plugin-only field is optional and
- * `cargoFeatures` is always present. A row has `crate` + `crateRange` or `localCrate`,
- * never both.
+ * plugin generates itself (shell, purchases, notification: `localCrate`), so every plugin-only
+ * field is optional and `cargoFeatures` is always present. A row has `crate` + `crateRange` or
+ * `localCrate`, never both. A local crate may still have an npm package: `notification` is a
+ * vendored copy of the official Tauri plugin, so the page keeps using
+ * `@tauri-apps/plugin-notification`.
  */
 export type RegistryRow = {
   name: keyof CapabilityConfigMap;
@@ -194,7 +196,10 @@ export type RegistryRow = {
    * relative to `projectDir` (POSIX).
    */
   localCrate?: {
-    readonly name: "tauri-plugin-moku-shell" | "tauri-plugin-moku-purchases";
+    readonly name:
+      | "tauri-plugin-moku-shell"
+      | "tauri-plugin-moku-purchases"
+      | "tauri-plugin-notification";
     readonly directory: string;
   };
   npmRange?: string;
@@ -213,12 +218,23 @@ export type DeepLinkConf = {
 };
 
 /**
+ * The tauri.conf.json `plugins.notification` shape the vendored crate reads: the name of the
+ * Android drawable used as the small status bar icon. Desktop and iOS ignore it.
+ *
+ * @example
+ * ```ts
+ * const conf: NotificationConf = { icon: "moku_notification_icon" };
+ * ```
+ */
+export type NotificationConf = { icon: string };
+
+/**
  * A tauri.conf.json `plugins.<name>` contribution — the union of the real v1 shapes. The
  * empty member is the "this plugin takes no config" case: it is never written to
  * tauri.conf.json, because such a plugin deserializes `unit` and a `{}` map there aborts
  * the app at startup.
  */
-export type TauriConfFragment = Record<string, never> | DeepLinkConf;
+export type TauriConfFragment = Record<string, never> | DeepLinkConf | NotificationConf;
 
 /**
  * An Info.ios.plist sidecar entry (src-tauri root, outside gen/), which Tauri merges into
@@ -427,17 +443,21 @@ export type Api = {
   /**
    * Checks, after the compile phase, that every generated plugin crate is linked into the
    * generated Gradle project: for each composed row with a local crate (`shell`,
-   * `purchases`), `gen/android/tauri.settings.gradle` must name its directory (`moku-shell`,
-   * `moku-purchases`). A tree initialised before the crate was added fails here instead of
-   * failing every `__MOKU_NATIVE__` call at runtime. A target or profile without a local
-   * crate is a no-op.
+   * `purchases`, `notification`), `gen/android/tauri.settings.gradle` must name its directory
+   * (`plugins/moku-shell`, `plugins/moku-purchases`, `plugins/notification`), a path match
+   * that also rejects a tree which linked the crates.io plugin of the same name. A tree
+   * initialised before the crate was added fails here instead of failing every
+   * `__MOKU_NATIVE__` call at runtime or running unpatched Kotlin. A target or profile
+   * without a local crate is a no-op.
    *
    * @param opts - The check options.
    * @param opts.target - The mobile platform that was compiled.
    * @param opts.profile - The build profile; `"store"` when omitted.
    * @returns Resolves once every composed local crate is linked, or at once when none applies.
    * @throws {Error} `[native] the shell plugin is not linked into gen/android …` with the
-   *   clean-and-rebuild fix.
+   *   clean-and-rebuild fix; any other crate gets the same sentence as `[native] the <name>
+   *   plugin is not linked into gen/android …` (`<name>` is its directory's last segment, such as
+   *   `moku-purchases` or `notification`).
    * @example
    * ```ts
    * // The build plugin, after the android compile: a stale tree fails before collect.
@@ -601,7 +621,8 @@ export type Api = {
   /**
    * Names the local Cargo packages of the generated `<projectDir>/src-tauri/Cargo.toml`: its
    * `[package]` name, then the key of every `[dependencies]` line written as
-   * `<name> = { path = "…" }` (the generated shell and purchases crates). A crates.io crate is
+   * `<name> = { path = "…" }` (the generated shell and purchases crates and the vendored
+   * notification crate). A crates.io crate is
    * never listed. The order is fixed: the app package first, then the path crates sorted by
    * name. The build plugin hands the list to `cargo clean -p` when the shared Rust cache holds
    * another copy's output of these crates. Reads the file `generate` wrote, so call it after
@@ -615,7 +636,7 @@ export type Api = {
    * // The build plugin, before the compile: which crates a foreign copy may have left in the shared target.
    * const { manifestPath, packages } = await ctx.require(projectPlugin).getLocalCrates();
    * // manifestPath: "/repo/app/.moku/tauri/src-tauri/Cargo.toml"
-   * // packages: ["a-memory-missing", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"]
+   * // packages: ["a-memory-missing", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell", "tauri-plugin-notification"]
    * ```
    */
   getLocalCrates(): Promise<{ manifestPath: string; packages: readonly string[] }>;

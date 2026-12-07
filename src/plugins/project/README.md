@@ -1,6 +1,6 @@
 # project
 
-> Complex plugin — capability registry + `.moku/tauri` generators (the shell and purchases plugin crates among them) + write-if-changed writer + mobile init-once-then-patch with build profiles + clean.
+> Complex plugin — capability registry + `.moku/tauri` generators (the shell, purchases and vendored notification plugin crates among them) + write-if-changed writer + mobile init-once-then-patch with build profiles + clean.
 
 Owns everything about the generated Tauri project as *files*: the capability registry
 (name → packaging metadata), all generators for `.moku/tauri/`, the write-if-changed
@@ -30,6 +30,10 @@ insets, device info); the `purchases` capability adds a second crate,
 `tauri-plugin-moku-purchases` (Play Billing 8, Android), behind its `purchases` member. And the [build profiles](#build-profiles) shape the test builds: `debug`
 patches the Android tree for an on-device build that installs next to the store app, and opens
 an iOS build to the editor and Safari Web Inspector; `dev` is the store build a tester installs.
+
+The `notification` capability is not a crates.io dependency: it copies a vendored, patched
+`tauri-plugin-notification` into `plugins/notification/` and links it by path, so a
+notification tap survives a cold start; see [The notification crate](#the-notification-crate).
 
 ## Tier
 
@@ -76,7 +80,9 @@ namespaced API slice does.
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
 | `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
-| `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases) is linked into `gen/android` |
+| `generators/notification/*.ts` | the vendored notification plugin crate: `index.ts` (orchestration), `embed.ts` (`embedVendor`, reads `vendor/tauri-plugin-notification` into text), `vendored.ts` (**generated**, the crate as `VENDORED_FILES`; never edit it, run `bun run vendor:notification`) |
+| `notification-icon.ts` | the Android small notification icon: the read of its source with the PNG check (the drawable name `moku_notification_icon` / `NOTIFICATION_ICON_NAME` and the file location `NOTIFICATION_ICON_FILE` live in `layout.ts`) |
+| `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases, notification) is linked into `gen/android`, by the crate's directory path |
 | `mobile/system-bars.ts` | the Android status bar icon style in `app/src/main/java/**/MainActivity.kt`, from `app.backgroundColor` |
 | `mobile/window-background.ts` | the Android window and icon-splash background in `res/values*/themes.xml` and `res/values/moku_window_background.xml`, from `app.backgroundColor` |
 | `mobile/launch-still.ts` | the Android launch still from `app.launch`: the drawable, the translucent-start bools and theme item, the `MainActivity.kt` hooks, the placement maths and the image check |
@@ -102,6 +108,8 @@ namespaced API slice does.
 | `placeholder-icon.png` | `icon.ts` | embedded 1024x1024 PNG, written only when `app.icon` is unset |
 | `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`) |
 | `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed (android): the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and its Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
+| `plugins/notification/**` | `generators/notification/*.ts` | only when `notification` is composed, on every target: the vendored `tauri-plugin-notification` crate (Rust, Kotlin, Swift, `build.rs`, the permission files, both licences), embedded from `vendor/` |
+| `plugins/notification/android/src/main/res/drawable-nodpi/moku_notification_icon.png` | `api.ts` with `notification-icon.ts` | android only, with `notification` composed: the Android small icon, written as bytes (the generators are string-only), from `capabilities.notification.icon` or the app icon source |
 
 Without the shell, nothing is written under `plugins/`, and the profiles differ by one key:
 the store profile sets `build.removeUnusedCommands: true` in `tauri.conf.json`, so Tauri strips
@@ -170,13 +178,13 @@ app.project.resolve("deep-link", { mode: "scheme", scheme: "myapp" });
 // => ResolvedCapability (registry row + conf/sidecarPlist/manifest)
 
 app.project.isKnownCapability("store"); // => true
-app.project.getRegistryRows(); // => copies of the 8 registry rows (consumed by doctor)
+app.project.getRegistryRows(); // => copies of the 10 registry rows (consumed by doctor)
 app.project.getRequiredFiles({ target: "android" }); // => required gen/android file set (consumed by doctor)
 app.project.getDebugKeystore();
 // => { path: "/home/me/.android/debug.keystore" | undefined, createCommand: 'mkdir -p "…" && keytool …' } (consumed by doctor)
 await app.project.getLocalCrates();
 // => { manifestPath: "<projectDir>/src-tauri/Cargo.toml",
-//      packages: ["my-app", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell"] } (consumed by build)
+//      packages: ["my-app", "tauri-plugin-moku-purchases", "tauri-plugin-moku-shell", "tauri-plugin-notification"] } (consumed by build)
 ```
 
 - `generate({ target, profile? })` — writes/refreshes every pure artifact for a target into
@@ -184,7 +192,9 @@ await app.project.getLocalCrates();
   get the shared tree + conf (the `gen/` tree itself is created by `tauri android/ios
   init`, never by this plugin). When `shell` is composed, the shell crate too, with the
   profile baked into its page script; when `purchases` is composed, the purchases crate after
-  it. `profile` defaults to `"store"`.
+  it; when `notification` is composed, the vendored notification crate, and on android its
+  small icon (read first, so a bad icon fails the pass before anything is written). `profile`
+  defaults to `"store"`.
 - `getCompleteness({ target })` — mobile `gen/<platform>` required-file-set gate. Desktop
   targets are `"not-applicable"`.
 - `setAsideStaleTree({ target })` — when `gen/android` was initialised for another
@@ -203,7 +213,7 @@ await app.project.getLocalCrates();
 - `detectPageAgent()` — scans the built page for the editor agent, see
   [The page agent](#the-page-agent).
 - `checkShellLinked({ target, profile? })` — fails when a composed generated crate (the shell,
-  purchases) is not linked into `gen/android`, see [Build profiles](#build-profiles).
+  purchases, notification) is not linked into `gen/android`, see [Build profiles](#build-profiles).
 - `ensureIconSource()` — returns `path.resolve(app.icon)` when configured, throwing a
   `[native]` error when that file is missing. When unset it writes the embedded
   placeholder PNG to `<projectDir>/placeholder-icon.png` and returns that path, so a
@@ -230,7 +240,7 @@ await app.project.getLocalCrates();
   filesystem; doctor's debug-keystore check reads it instead of keeping its own copy of the rule.
 - `getLocalCrates()` — the local Cargo packages of the generated `src-tauri/Cargo.toml` (read
   from disk, so call it after `generate`): the `[package]` name first, then the key of every
-  `[dependencies]` line written as `<name> = { path = "…" }` (the shell and purchases crates),
+  `[dependencies]` line written as `<name> = { path = "…" }` (the shell, purchases and notification crates),
   sorted by name, plus the manifest's absolute path. A crates.io crate, a `[build-dependencies]`
   entry and a target table are never listed. `build` hands the list to `cargo clean -p` when the
   shared Rust cache holds another copy's output of these crates. A missing manifest throws
@@ -675,8 +685,12 @@ the kept tree, so the patch pass takes them out: see [The iOS Info.plist](#the-i
 **The link check.** The Tauri CLI writes `gen/android/tauri.settings.gradle` from every
 plugin's Android library. A tree initialised before a generated crate was added may not name
 it, and then every call into it fails at runtime with no build error. `checkShellLinked`
-therefore runs after the compile and checks the directory name of every composed row with a
-local crate (`moku-shell`, `moku-purchases`):
+therefore runs after the compile and checks that the settings file names the directory of
+every composed row with a local crate (`plugins/moku-shell`, `plugins/moku-purchases`,
+`plugins/notification`). It matches the directory path, not the crate's name: the notification
+crate has the name of the crates.io plugin, so a tree made before this crate existed, which
+linked the published plugin, would pass a name match and run unpatched Kotlin. The settings
+text is read with backslashes turned into `/`, because a Windows host writes `\` paths:
 
 ```
 [native] the shell plugin is not linked into gen/android (tree initialised before the shell was added).
@@ -684,7 +698,7 @@ local crate (`moku-shell`, `moku-purchases`):
 ```
 
 For another crate it is the same sentence under the crate's directory name
-(`the moku-purchases plugin is not linked …`).
+(`the moku-purchases plugin is not linked …`, `the notification plugin is not linked …`).
 
 Whether `tauri android build` regenerates that file, or only `tauri android init` does, is
 still unverified (research Q1); the first real build of an existing tree answers it.
@@ -1029,12 +1043,16 @@ generated file: a quote in the wrong place rewrites the file around it. Failing 
 `createApp` is also what makes the `projectDir` rule useful — the misconfiguration is
 reported before anything is generated, not at clean time.
 
+`capabilities.notification.icon` is the one capability parameter that is not checked at
+`createApp`: it names a file, so it is read, and rejected when missing or not a PNG, when
+`generate` runs for android (see [The notification crate](#the-notification-crate)).
+
 ### Capability registry (10 rows)
 
 | Capability | Platforms | Backed by | Permissions | Confidence |
 |---|---|---|---|---|
 | `store` | all 5 | crate + npm package + Rust init | `store:default` | high |
-| `notification` | all 5 | crate + npm package + Rust init | `notification:default` | high |
+| `notification` | all 5 | **vendored local crate** `tauri-plugin-notification` (`localCrate`, upstream 2.8.1 + patches, linked by path) + the unchanged npm package + Rust init | `notification:default`, `notification:allow-take-tap` | medium |
 | `clipboard-manager` | all 5 | crate + npm package + Rust init | `clipboard-manager:allow-read-text`, `clipboard-manager:allow-write-text` | high |
 | `tray` | desktop only (macos/windows/linux) | **cargo feature `tray-icon`** — no crate, no npm package, no Rust init | `core:tray:default`, `core:menu:default`, `core:image:default`, `core:resources:default`, `core:app:allow-default-window-icon` | low |
 | `deep-link` | all 5 (custom-scheme-only, D-011) | crate + npm package + Rust init | `deep-link:default` | high |
@@ -1079,8 +1097,10 @@ needs no manifest entry: the plugin merges `android.permission.VIBRATE` itself.
 (`system: [{ name: "shell" }]`); `capabilities.shell` is its empty parameter object and
 composes nothing on its own. The one exception is the debug profile, which composes the shell
 on android even unnamed (console forwarding and WebView debugging live there). A row carries
-`crate` + `crateRange` or `localCrate`, never both. On iOS the row is filtered out like any
-platform-limited row: the page has no `__MOKU_NATIVE__` there.
+`crate` + `crateRange` or `localCrate`, never both; local crate rows are not all without an
+npm package: `notification` has one (`@tauri-apps/plugin-notification`, `^2`), and doctor's
+npm-vs-crate skew check skips every row without a `crate`. On iOS the row is filtered out
+like any platform-limited row: the page has no `__MOKU_NATIVE__` there.
 
 `purchases` adds in-app purchases on Android: the dependency
 `com.android.billingclient:billing-ktx:8.0.0` (pinned exactly; Play accepts Billing 8 for
@@ -1102,9 +1122,73 @@ returns fresh copies, so a caller can never mutate the registry.
   "mobile": [{ "scheme": ["myapp"], "appLink": false }] }
 ```
 
-It is also the only row that gets a `plugins.<name>` key at all. `store`, `notification`
+With `notification` it is one of two rows that get a `plugins.<name>` key at all. `store`
 and `clipboard-manager` take **no** config: their Tauri plugin deserializes the config
 slot as `unit`, so an empty `{}` map under their key aborts the app on the first frame
 with `PluginInitialization("clipboard-manager", "… invalid type: map, expected unit")`.
 A capability whose resolved conf has zero keys therefore contributes no key — only the
-empty `"plugins": {}` object survives, which Tauri accepts.
+empty `"plugins": {}` object survives, which Tauri accepts. `notification` is the other
+row: its vendored crate takes an optional map (patch P4 below), and the packager always
+writes `{ "icon": "moku_notification_icon" }` under `plugins.notification`, on all five
+targets; desktop and iOS ignore the icon.
+
+## The notification crate
+
+`notification` is the official `tauri-plugin-notification`, vendored and patched, instead of
+the crates.io dependency. The npm package `@tauri-apps/plugin-notification` and
+`@moku-labs/system/notify` are unchanged: the crate keeps its package name, plugin name,
+`rustInit` (`tauri_plugin_notification::init()`) and permission ids. The row carries a
+`localCrate` and no `crate`, and `Cargo.toml` gets
+`tauri-plugin-notification = { path = "../plugins/notification" }`.
+
+**What is vendored.** Upstream `notification-v2.8.1` of tauri-apps/plugins-workspace
+(Apache-2.0 OR MIT), commit `8c588be430d803019702f401e80b7cd5f1949aea`, in
+`vendor/tauri-plugin-notification/`, with the licence files and SPDX headers kept. The
+README, changelog, banner, `guest-js/`, tests and rollup/tsconfig are not copied (the JS
+comes from the npm package). `vendor/tauri-plugin-notification/UPSTREAM.md` records the
+facts the patches rest on and every resolved `Cargo.toml` key. The crate needs rustc
+**1.90 or newer** (edition 2024); doctor does not check it.
+
+**The patches**, each one commit on top of the unmodified copy:
+
+| Patch | What it changes | The bug it removes |
+|---|---|---|
+| P1 | `toActiveNotification` (iOS) builds the answer from the `UNNotificationRequest` instead of force-unwrapping `notificationsMap[…]` | iOS crash [#3533](https://github.com/tauri-apps/plugins-workspace/issues/3533): a reminder scheduled by an earlier launch arrives or is tapped, and the map has no entry |
+| P2 | iOS `actionPerformed`, `received` and the held tap carry `extra`, read from `userInfo["__EXTRA__"]` | iOS taps arriving without `extra` |
+| P3 | the last tap is held in native memory from the moment it arrives (Android: `load()` and `onNewIntent`; iOS: `didReceive`), and the new command `take_tap` returns it once and clears it | a tap that starts the app is gone before the page can listen |
+| P4 | the Rust side takes `plugins.notification` as an optional map (`icon`, `iconColor`, `sound`, unknown keys ignored) instead of `unit` | the Android `PluginConfig` could not be set, and a map under a `unit` plugin aborts the app at startup on every target |
+
+**`take_tap`.** The consumer calls it once on start, and again after every `actionPerformed`
+event: it answers `{ actionId, inputValue?, notification: { id, title?, body?, extra? } }`,
+or `null`. It is take-once: a page reload does not replay a tap that was taken. The grant
+`notification:allow-take-tap` comes from the registry row, not from the crate's
+`permissions/default.toml`, which stays as upstream: one place.
+
+**The Android small icon.** The status bar draws a small icon as an alpha mask, so a
+full-colour icon shows as a single-colour shape; a white-on-transparent PNG is the right
+input. `capabilities.notification.icon` is a PNG path relative to the cwd, and when it is
+unset the app icon source (`app.icon`, else the generated placeholder) is used. On an
+**android** build only, `generate` reads the file, checks the PNG signature and writes it to
+`plugins/notification/android/src/main/res/drawable-nodpi/moku_notification_icon.png`; a
+missing file or a file that is not a PNG fails with a `[native]` error naming the setting.
+Other targets never read it and never fail on it. `iconColor` and `sound` are not exposed.
+
+**Updating the vendored crate.** Change the files under `vendor/tauri-plugin-notification/`,
+then run `bun run vendor:notification`: `scripts/vendor-notification.ts` re-embeds the tree into
+`generators/notification/vendored.ts` (committed, and bundled into `dist` like any other
+source, which is how the crate reaches a consumer: the package's `files` list carries only
+`dist`). `embedVendor` skips `target/`,
+`Cargo.lock`, `UPSTREAM.md` and dotfiles, and a unit test fails when `vendored.ts` is out of
+step with `vendor/`. The generated `permissions/autogenerated/**` and `permissions/schemas/**`
+are embedded as a real `cargo build` of the crate writes them, so the crate's `build.rs`
+regenerates identical bytes and the write-if-changed writer does not churn. When `tauri`
+moves off `~2.12`, the vendored `Cargo.toml` requirement must follow `TAURI_VERSION_REQ`:
+a test compares the two.
+
+**Doctor.** Doctor's npm-vs-crate skew check skips rows without a `crate`, so `notification`
+drops out of it. The vendored version is pinned by this package and `UPSTREAM.md`.
+
+**iOS.** This is the first local crate with Swift: `build.rs` keeps upstream's
+`.ios_path("ios")`, and `ios/Package.swift` with `ios/Sources/*.swift` ship as files of the
+crate. That is the mechanism Tauri uses for a crates.io plugin, but it has not been verified
+on the iOS simulator yet, and there is no iOS link check.

@@ -173,14 +173,16 @@ describe("journey consumer workflows (S13–S16)", () => {
       await app.cli.build({ target: "macos" });
       expect(events.filter(event => event.name === "native:complete")).toHaveLength(1);
 
-      // tauri.conf.json: a plugins.<name> block for the ONE composed capability that has
-      // config, with the deep-link scheme riding in its conf fragment. The other four take
+      // tauri.conf.json: a plugins.<name> block for the TWO composed capabilities that have
+      // config: notification (the vendored crate's optional map, holding the Android icon
+      // name) and deep-link, with its scheme riding in its conf fragment. The other three take
       // no config — Tauri deserializes `unit` there, so an empty block would abort startup.
       const confRaw = await readFile(path.join(projectDir, "src-tauri", "tauri.conf.json"), "utf8");
       const conf = JSON.parse(confRaw) as {
-        plugins: Record<string, { desktop?: { schemes?: string[] } }>;
+        plugins: Record<string, { icon?: string; desktop?: { schemes?: string[] } }>;
       };
-      expect(Object.keys(conf.plugins)).toEqual(["deep-link"]);
+      expect(Object.keys(conf.plugins)).toEqual(["notification", "deep-link"]);
+      expect(conf.plugins.notification?.icon).toBe("moku_notification_icon");
       expect(conf.plugins["deep-link"]?.desktop?.schemes).toEqual(["myapp"]);
 
       // capabilities/default.json: permission ids for all five capabilities — tray's
@@ -200,6 +202,7 @@ describe("journey consumer workflows (S13–S16)", () => {
           "core:default",
           "store:default",
           "notification:default",
+          "notification:allow-take-tap",
           "clipboard-manager:allow-read-text",
           "clipboard-manager:allow-write-text",
           "core:tray:default",
@@ -209,7 +212,8 @@ describe("journey consumer workflows (S13–S16)", () => {
 
       // lib.rs / Cargo.toml reference the capability crates. Tray ships as a core Tauri
       // capability (registry rustInit is empty), so exactly FOUR crates appear — the
-      // other four rows each contribute a .plugin(...) init line and a pinned dependency.
+      // other four rows each contribute a .plugin(...) init line and a dependency: pinned
+      // for crates.io, by path for the vendored notification crate.
       const libRs = await readFile(path.join(projectDir, "src-tauri", "src", "lib.rs"), "utf8");
       expect(libRs).toContain(".plugin(tauri_plugin_store::Builder::default().build())");
       expect(libRs).toContain(".plugin(tauri_plugin_notification::init())");
@@ -219,7 +223,12 @@ describe("journey consumer workflows (S13–S16)", () => {
 
       const cargoToml = await readFile(path.join(projectDir, "src-tauri", "Cargo.toml"), "utf8");
       expect(cargoToml).toContain('tauri-plugin-store = "^2"');
-      expect(cargoToml).toContain('tauri-plugin-notification = "^2"');
+      expect(cargoToml).toContain(
+        'tauri-plugin-notification = { path = "../plugins/notification" }'
+      );
+      expect(cargoToml).not.toContain('tauri-plugin-notification = "');
+      // The vendored crate is written beside the app: the path dependency resolves.
+      expect(existsSync(path.join(projectDir, "plugins", "notification", "Cargo.toml"))).toBe(true);
       expect(cargoToml).toContain('tauri-plugin-clipboard-manager = "^2"');
       expect(cargoToml).toContain('tauri-plugin-deep-link = "^2"');
       expect(cargoToml).not.toContain("tauri-plugin-tray");
