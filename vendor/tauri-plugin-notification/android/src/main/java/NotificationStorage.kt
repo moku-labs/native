@@ -6,8 +6,12 @@ package app.tauri.notification
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
+import com.fasterxml.jackson.annotation.JsonAutoDetect
+import com.fasterxml.jackson.annotation.PropertyAccessor
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
-import org.json.JSONException
+import com.fasterxml.jackson.datatype.jsonorg.JsonOrgModule
 import java.lang.Exception
 
 // Key for private preferences
@@ -15,7 +19,22 @@ private const val NOTIFICATION_STORE_ID = "NOTIFICATION_STORE"
 // Key used to save action types
 private const val ACTION_TYPES_ID = "ACTION_TYPE_STORE"
 
-class NotificationStorage(private val context: Context, private val jsonMapper: ObjectMapper) {
+class NotificationStorage(private val context: Context, private val jsonMapper: ObjectMapper = mapper()) {
+  companion object {
+    private const val TAG = "moku-notification"
+
+    /**
+     * moku: the mapper for stored notifications. The alarm, boot and dismiss receivers run
+     * without the plugin, and upstream gave them a plain `ObjectMapper()`: it failed on the
+     * always-sent `silent` field and on `extra`, so after a reboot nothing was restored and a
+     * scheduled reminder never fired its event. Same settings as Tauri's plugin mapper.
+     */
+    fun mapper(): ObjectMapper = ObjectMapper()
+      .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+      .setVisibility(PropertyAccessor.FIELD, JsonAutoDetect.Visibility.ANY)
+      .registerModule(JsonOrgModule())
+  }
+
   fun appendNotifications(localNotifications: List<Notification>) {
     val storage = getStorage(NOTIFICATION_STORE_ID)
     val editor = storage.edit()
@@ -45,10 +64,8 @@ class NotificationStorage(private val context: Context, private val jsonMapper: 
       val notifications = ArrayList<Notification>()
       for (key in all.keys) {
         val notificationString = all[key] as String?
-        try {
-          val notification = jsonMapper.readValue(notificationString, Notification::class.java)
-          notifications.add(notification)
-        } catch (_: Exception) { }
+        val notification = readStored(key, notificationString) ?: continue
+        notifications.add(notification)
       }
       return notifications
     }
@@ -63,10 +80,20 @@ class NotificationStorage(private val context: Context, private val jsonMapper: 
       return null
     } ?: return null
 
+    return readStored(key, notificationString)
+  }
+
+  // moku: one bad entry must not crash a receiver, but it is logged, never dropped silently.
+  // Jackson never fills `sourceJson`, so it is set from the stored text: a reminder rebuilt
+  // from storage still taps with its id and extra.
+  private fun readStored(key: String, json: String?): Notification? {
+    if (json == null) return null
     return try {
-      jsonMapper.readValue(notificationString, Notification::class.java)
+      val notification = jsonMapper.readValue(json, Notification::class.java)
+      notification.sourceJson = json
+      notification
     } catch (ex: Exception) {
-      // moku: a Jackson error is not a JSONException; one bad entry must not crash the alarm receiver
+      Log.w(TAG, "stored notification $key could not be read", ex)
       null
     }
   }

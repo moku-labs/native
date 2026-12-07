@@ -101,7 +101,7 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
 
     super.load(webView)
     this.webView = webView
-    notificationStorage = NotificationStorage(activity, jsonMapper())
+    notificationStorage = NotificationStorage(activity)
     
     val manager = TauriNotificationManager(
       notificationStorage,
@@ -115,8 +115,13 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
     
     notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    // moku: a tap that came before this load (see EarlyTapCatcher) wins over the launch intent
-    val intent = EarlyTapCatcher.take() ?: activity.intent
+    // moku: a tap that came before this load (see EarlyTapCatcher) wins over the launch intent.
+    // An activity recreated from Recents after the process died gets its original launch intent
+    // back, with FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY: that tap was already given, never again.
+    val launch = activity.intent?.takeIf {
+      (it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+    }
+    val intent = EarlyTapCatcher.take() ?: launch
     intent?.let {
       onIntent(it)
     }
