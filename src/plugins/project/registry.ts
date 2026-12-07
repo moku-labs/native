@@ -3,7 +3,7 @@
  * the one pass that composes the configured capabilities for a target and profile.
  */
 import type { BuildProfile, CapabilityConfigMap, Config, Target } from "../../config";
-import { NOTIFICATION_ICON_NAME } from "./notification-icon";
+import { NOTIFICATION_ICON_NAME } from "./layout";
 import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types";
 
 /**
@@ -273,7 +273,8 @@ function buildConfFragment(
  * @throws {Error} When `name` is not in the registry, or deep-link is missing a scheme.
  * @example
  * ```ts
- * resolve("deep-link", { mode: "scheme", scheme: "myapp" });
+ * resolve("deep-link", { mode: "scheme", scheme: "myapp" }).conf;
+ * // { desktop: { schemes: ["myapp"] }, mobile: [{ scheme: ["myapp"], appLink: false }] }
  * ```
  */
 export function resolve<K extends keyof CapabilityConfigMap>(

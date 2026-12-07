@@ -138,6 +138,23 @@ describe("shell linkage", () => {
     });
 
     it.each([
+      [
+        "a sibling crate whose name starts with the directory",
+        "../../../../plugins/notification-extra"
+      ],
+      [
+        "a project directory that merely contains plugins/notification",
+        "/work/plugins/notification/app/.moku/tauri/gen"
+      ]
+    ])("does not pass for %s (bug: a bare directory substring links a crate that is not there)", async (_name, directory) => {
+      await writeFile(settingsPath, settingsFor("tauri-plugin-notification", directory), "utf8");
+
+      await expect(androidStoreCheck(composing([{ name: "notification" }]))).rejects.toThrow(
+        notificationNotLinked
+      );
+    });
+
+    it.each([
       ["single backslashes", "\\"],
       ["escaped backslashes", "\\\\"]
     ])("matches the crate path a Windows host writes with %s (bug: a correct Windows tree fails the check forever)", async (_name, separator) => {

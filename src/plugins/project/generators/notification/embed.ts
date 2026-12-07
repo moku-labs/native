@@ -1,8 +1,10 @@
 /**
  * @file project plugin generator — reads the vendored `tauri-plugin-notification` tree into the
  * text list `vendored.ts` embeds. Used by `scripts/vendor-notification.ts` and by the test that
- * keeps the committed `vendored.ts` in step with `vendor/`. Not part of the generator itself:
- * generators are pure and string-only, so they never read the disk.
+ * keeps the committed `vendored.ts` in step with `vendor/`. This file does disk I/O inside
+ * `generators/` ON PURPOSE, the one exception to "generators are pure and string-only": the
+ * spec puts it here so `tsc` and the tests see it. No generator imports it, and nothing at
+ * runtime does; only the script and the sync test.
  */
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";

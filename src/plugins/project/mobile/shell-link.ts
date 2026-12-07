@@ -56,17 +56,40 @@ function notLinkedError(directory: string): Error {
 }
 
 /**
+ * Whether the settings text names a crate's Android library: `<directory>/android`, closed by a
+ * quote, which is how the Tauri CLI writes a plugin's `projectDir`. The directory alone is not
+ * enough: `plugins/notification` also begins `plugins/notification-something/...`, and a
+ * project directory may contain it without the crate being generated there.
+ *
+ * @param settings - The settings text, already with forward slashes only.
+ * @param directory - The crate directory, relative to `projectDir` (POSIX).
+ * @returns True when a quoted path ends in `<directory>/android`.
+ * @example
+ * ```ts
+ * isLinked('new File("../../plugins/notification/android")', "plugins/notification"); // true
+ * isLinked('new File("../../plugins/notification-x/android")', "plugins/notification"); // false
+ * ```
+ */
+function isLinked(settings: string, directory: string): boolean {
+  const library = `${posixSlashes(directory)}/android`;
+  return ['"', "'"].some(
+    quote =>
+      settings.includes(`/${library}${quote}`) || settings.includes(`${quote}${library}${quote}`)
+  );
+}
+
+/**
  * Fails with a `[native]` error when a generated plugin crate is not linked into
- * `gen/android`: the settings file is missing, or does not name the crate's directory. The
- * match is on the directory path (`plugins/notification`), not the crate's name, so a tree
- * that linked a crates.io plugin of the same name does not pass for the vendored one. The
+ * `gen/android`: the settings file is missing, or does not name the crate's Android library
+ * (`<directory>/android`). The match is on that path, not the crate's name, so a tree that
+ * linked a crates.io plugin of the same name does not pass for the vendored one. The
  * first missing crate, in the given order, is the one named.
  *
  * @param options - Where to look, and what for.
  * @param options.genDirectory - Absolute `src-tauri/gen/android` path.
  * @param options.crates - The crate directories, relative to `projectDir` (POSIX), that must
  *   be linked; `["plugins/moku-shell"]` when omitted.
- * @returns Resolves once every listed crate directory is named in `tauri.settings.gradle`.
+ * @returns Resolves once every listed crate's `<directory>/android` is named in `tauri.settings.gradle`.
  * @throws {Error} `[native] the shell plugin is not linked into gen/android …`, or the same
  *   sentence naming another crate by its directory's last segment.
  * @example
@@ -84,7 +107,7 @@ export async function assertShellLinked(options: {
     ? posixSlashes(await readFile(settingsPath, "utf8"))
     : "";
   const missing = (options.crates ?? [SHELL_DIRECTORY]).find(
-    directory => !settings.includes(posixSlashes(directory))
+    directory => !isLinked(settings, directory)
   );
   if (missing !== undefined) throw notLinkedError(missing);
 }

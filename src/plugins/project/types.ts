@@ -455,7 +455,9 @@ export type Api = {
    * @param opts.profile - The build profile; `"store"` when omitted.
    * @returns Resolves once every composed local crate is linked, or at once when none applies.
    * @throws {Error} `[native] the shell plugin is not linked into gen/android …` with the
-   *   clean-and-rebuild fix.
+   *   clean-and-rebuild fix; any other crate gets the same sentence as `[native] the <name>
+   *   plugin is not linked into gen/android …` (`<name>` is its directory's last segment, such as
+   *   `moku-purchases` or `notification`).
    * @example
    * ```ts
    * // The build plugin, after the android compile: a stale tree fails before collect.

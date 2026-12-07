@@ -67,7 +67,9 @@ async function run(input: CheckInput): Promise<CheckResult> {
   const declared = { ...pkg.dependencies, ...pkg.devDependencies };
   const skewed: string[] = [];
   for (const row of input.project.getRegistryRows()) {
-    // a row can be backed by a cargo feature instead of a plugin (tray) — nothing to skew.
+    // a row can be backed by a cargo feature instead of a plugin (tray) — nothing to skew. A
+    // local-crate row (shell, purchases, notification) has no `crate` either: it is generated
+    // and linked by path, so it is skipped on purpose.
     if (!row.npmPackage || !row.crate || !row.crateRange) continue;
     const declaredVersion = declared[row.npmPackage];
     if (!declaredVersion) continue;

@@ -20,14 +20,13 @@ const plistWith = (...body: string[]) =>
 const capabilityCarrying = (sidecarPlist: readonly PlistEntry[]): ResolvedCapability => ({
   name: "notification",
   npmPackage: "@tauri-apps/plugin-notification",
-  crate: "tauri-plugin-notification",
-  crateRange: "^2",
+  localCrate: { name: "tauri-plugin-notification", directory: "plugins/notification" },
   npmRange: "^2",
   rustInit: "tauri_plugin_notification::init()",
   cargoFeatures: [],
-  permissions: ["notification:default"],
+  permissions: ["notification:default", "notification:allow-take-tap"],
   platforms: ["ios"],
-  confidence: "high",
+  confidence: "medium",
   conf: {},
   sidecarPlist,
   manifest: []

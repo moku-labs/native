@@ -20,7 +20,7 @@ import { generateTauriConf } from "./generators/tauri-conf";
 import type { GeneratorInput } from "./generators/types";
 import { placeholderIconPng } from "./icon";
 import type { BundleLayout } from "./layout";
-import { bundleLayout, genDirectoryPath } from "./layout";
+import { bundleLayout, genDirectoryPath, NOTIFICATION_ICON_FILE } from "./layout";
 import { readLocalCrates } from "./local-crates";
 import { completeness, requiredFiles } from "./mobile/completeness";
 import { patchAndroidIcon } from "./mobile/icon";
@@ -29,7 +29,7 @@ import { resolveLaunch } from "./mobile/launch-still";
 import { patchMobile } from "./mobile/patch";
 import { checkShellLinked } from "./mobile/shell-link";
 import { debugKeystorePath, resolveDebugKeystore } from "./mobile/signing";
-import { NOTIFICATION_ICON_FILE, readNotificationIcon } from "./notification-icon";
+import { readNotificationIcon } from "./notification-icon";
 import { orientationManifest } from "./orientation";
 import { detectPageAgent } from "./page-agent";
 import { comparableRealPath } from "./paths";
@@ -105,6 +105,48 @@ function getBundleLayout(opts: { target: Target }): BundleLayout {
  */
 function resolveDerivedPath(target: string): string {
   return comparableRealPath(target);
+}
+
+/** The files of one `generate` pass, sorted by what the writer did with each. */
+type Buckets = { written: string[]; unchanged: string[]; skipped: string[] };
+
+/**
+ * Starts the buckets of one `generate` pass, all empty.
+ *
+ * @returns Three empty lists: written, unchanged, skipped.
+ * @example
+ * ```ts
+ * emptyBuckets(); // { written: [], unchanged: [], skipped: [] }
+ * ```
+ */
+function emptyBuckets(): Buckets {
+  return { written: [], unchanged: [], skipped: [] };
+}
+
+/**
+ * Writes one file below `projectDir` when its content changed, and files its absolute path in
+ * the bucket of what the writer did.
+ *
+ * @param ctx - Plugin context (`global.projectDir` and the log).
+ * @param buckets - The buckets of the running pass; the path is pushed into one of them.
+ * @param relativePath - The path relative to `projectDir`.
+ * @param content - The file text or bytes.
+ * @example
+ * ```ts
+ * await writeInto(ctx, buckets, "src-tauri/Cargo.toml", "[package]\n");
+ * // buckets.written: ["/repo/.moku/tauri/src-tauri/Cargo.toml"] on the first pass, buckets.unchanged on the next
+ * ```
+ */
+async function writeInto(
+  ctx: ProjectContext,
+  buckets: Buckets,
+  relativePath: string,
+  content: string | Uint8Array
+): Promise<void> {
+  const fullPath = path.join(ctx.global.projectDir, relativePath);
+  const action = await writeIfChanged(fullPath, content, ctx.global.projectDir);
+  buckets[action].push(fullPath);
+  ctx.log.debug("project:generate:artifact", { path: fullPath, action });
 }
 
 /**
@@ -203,25 +245,12 @@ export function createProjectApi(ctx: ProjectContext): Api {
 
     // Write each one only when its content changed, and sort it into its bucket. The
     // notification icon is binary, so it is written beside the text artifacts, not among them.
-    const buckets: Record<"written" | "unchanged" | "skipped", string[]> = {
-      written: [],
-      unchanged: [],
-      skipped: []
-    };
-    /**
-     * Writes one file below `projectDir` when its content changed, into its bucket.
-     *
-     * @param relativePath - The path relative to `projectDir`.
-     * @param content - The file text or bytes.
-     */
-    const writeInto = async (relativePath: string, content: string | Uint8Array) => {
-      const fullPath = path.join(ctx.global.projectDir, relativePath);
-      const action = await writeIfChanged(fullPath, content, ctx.global.projectDir);
-      buckets[action].push(fullPath);
-      ctx.log.debug("project:generate:artifact", { path: fullPath, action });
-    };
-    for (const artifact of artifacts) await writeInto(artifact.path, artifact.content);
-    if (notificationIcon) await writeInto(notificationIcon.path, notificationIcon.bytes);
+    const buckets = emptyBuckets();
+    for (const artifact of artifacts)
+      await writeInto(ctx, buckets, artifact.path, artifact.content);
+    if (notificationIcon) {
+      await writeInto(ctx, buckets, notificationIcon.path, notificationIcon.bytes);
+    }
 
     // Report the pass, then hand the buckets back.
     ctx.log.info("project:generate", {

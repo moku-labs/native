@@ -81,7 +81,7 @@ namespaced API slice does.
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
 | `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
 | `generators/notification/*.ts` | the vendored notification plugin crate: `index.ts` (orchestration), `embed.ts` (`embedVendor`, reads `vendor/tauri-plugin-notification` into text), `vendored.ts` (**generated**, the crate as `VENDORED_FILES`; never edit it, run `bun run vendor:notification`) |
-| `notification-icon.ts` | the Android small notification icon: the drawable name written to `tauri.conf.json`, where its PNG lands in the crate, and the read of its source with the PNG check |
+| `notification-icon.ts` | the Android small notification icon: the read of its source with the PNG check (the drawable name `moku_notification_icon` / `NOTIFICATION_ICON_NAME` and the file location `NOTIFICATION_ICON_FILE` live in `layout.ts`) |
 | `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases, notification) is linked into `gen/android`, by the crate's directory path |
 | `mobile/system-bars.ts` | the Android status bar icon style in `app/src/main/java/**/MainActivity.kt`, from `app.backgroundColor` |
 | `mobile/window-background.ts` | the Android window and icon-splash background in `res/values*/themes.xml` and `res/values/moku_window_background.xml`, from `app.backgroundColor` |
