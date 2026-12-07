@@ -43,3 +43,6 @@ vendor/**/.tauri
 
 # Planning artifacts
 .planning
+
+# SwiftPM build output
+.build

@@ -14,7 +14,7 @@ runtime, never the platform `.node` addon directly.
 
 ```ts
 app.tauri.icon({ source: "assets/icon.png" }): Promise<RunResult>
-app.tauri.build({ target, simulator?, exportMethod?, aab?, onTick?, onOutput?, env? }): Promise<RunResult>
+app.tauri.build({ target, simulator?, exportMethod?, aab?, debug?, onTick?, onOutput?, env? }): Promise<RunResult>
 app.tauri.mobileInit({ target: "ios" | "android" }): Promise<RunResult>
 app.tauri.dev({ target?, onOutput? }): Promise<DevHandle>
 app.tauri.getVersion(): Promise<{ cliVersion: string } | undefined>
@@ -38,6 +38,7 @@ app.tauri.rustcVersion(): Promise<string | undefined>
   | `simulator` | ios | `--target aarch64-sim` (`x86_64` on an Intel host). Suppresses `--export-method` — a simulator build is never exported |
   | `exportMethod` | ios | `--export-method app-store-connect \| release-testing \| debugging` on a device build |
   | `aab` | android | `--aab` (store bundle) instead of the default `--apk` (installable) |
+  | `debug` | android | `--target aarch64` on an `--apk` build; ignored with `aab` |
 
   An option a target does not use is ignored, never an error — the `build` plugin forwards the
   app's whole signing/artifact configuration for every target.
