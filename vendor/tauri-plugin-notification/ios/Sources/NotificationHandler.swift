@@ -98,7 +98,8 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
       // shown by this process.
       sound: saved?.sound ?? "",
       actionTypeId: content.categoryIdentifier,
-      attachments: attachments
+      attachments: attachments,
+      extra: extraFromUserInfo(content.userInfo)
     )
   }
 
@@ -124,6 +125,7 @@ struct ActiveNotification: Encodable {
   let sound: String
   let actionTypeId: String
   let attachments: [NotificationAttachment]?
+  let extra: [String: JSONValue]?
 }
 
 struct ReceivedNotification: Encodable {

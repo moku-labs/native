@@ -66,7 +66,9 @@ struct Notification: Decodable {
   let id: Int
   var title: String
   var body: String?
-  var extra: [String: String]?
+  // Any JSON, not only strings: a nested value made parseArgs fail, so such a notification was
+  // never scheduled (as on Android and in Rust, where extra is arbitrary JSON).
+  var extra: [String: JSONValue]?
   var schedule: NotificationSchedule?
   var attachments: [NotificationAttachment]?
   var sound: String?

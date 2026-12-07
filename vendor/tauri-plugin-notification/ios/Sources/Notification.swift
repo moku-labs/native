@@ -28,6 +28,63 @@ enum NotificationError: LocalizedError {
   }
 }
 
+/// Arbitrary JSON, so `extra` keeps nested objects, arrays, numbers and booleans.
+enum JSONValue: Codable {
+  case string(String)
+  case number(Double)
+  case bool(Bool)
+  case object([String: JSONValue])
+  case array([JSONValue])
+  case null
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if container.decodeNil() {
+      self = .null
+    } else if let value = try? container.decode(Bool.self) {
+      self = .bool(value)
+    } else if let value = try? container.decode(Double.self) {
+      self = .number(value)
+    } else if let value = try? container.decode(String.self) {
+      self = .string(value)
+    } else if let value = try? container.decode([JSONValue].self) {
+      self = .array(value)
+    } else {
+      self = .object(try container.decode([String: JSONValue].self))
+    }
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    switch self {
+    case .string(let value): try container.encode(value)
+    case .number(let value): try container.encode(value)
+    case .bool(let value): try container.encode(value)
+    case .object(let value): try container.encode(value)
+    case .array(let value): try container.encode(value)
+    case .null: try container.encodeNil()
+    }
+  }
+}
+
+/// userInfo has to hold plist-safe values, so `extra` is stored as a JSON string.
+func extraToUserInfo(_ extra: [String: JSONValue]) -> String? {
+  guard let data = try? JSONEncoder().encode(extra) else { return nil }
+  return String(data: data, encoding: .utf8)
+}
+
+/// Reads `extra` back from the userInfo of a request or a delivered notification.
+func extraFromUserInfo(_ userInfo: [AnyHashable: Any]) -> [String: JSONValue]? {
+  if let json = userInfo["__EXTRA__"] as? String, let data = json.data(using: .utf8) {
+    return try? JSONDecoder().decode([String: JSONValue].self, from: data)
+  }
+  // Notifications scheduled before extra was stored as JSON hold the plain string dictionary.
+  if let legacy = userInfo["__EXTRA__"] as? [String: String] {
+    return legacy.mapValues { JSONValue.string($0) }
+  }
+  return nil
+}
+
 func makeNotificationContent(_ notification: Notification) throws -> UNNotificationContent {
   let content = UNMutableNotificationContent()
   content.title = NSString.localizedUserNotificationString(
@@ -40,8 +97,8 @@ func makeNotificationContent(_ notification: Notification) throws -> UNNotificat
 
   var userInfo: [String: Any] = [:]
   
-  if let extra = notification.extra {
-    userInfo["__EXTRA__"] = extra
+  if let extra = notification.extra, let json = extraToUserInfo(extra) {
+    userInfo["__EXTRA__"] = json
   }
   
   if let schedule = notification.schedule {
