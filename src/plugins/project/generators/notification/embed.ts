@@ -12,12 +12,18 @@ import path from "node:path";
 /** One file of the vendored crate: its POSIX path inside the crate and its text. */
 export type VendoredFile = { readonly path: string; readonly content: string };
 
-/** Names no copy of the crate may carry: local build output and the vendoring notes. */
-const SKIPPED_NAMES: ReadonlySet<string> = new Set(["target", "Cargo.lock", "UPSTREAM.md"]);
+/** Names no copy of the crate may carry: local build output, lockfiles and the vendoring notes. */
+const SKIPPED_NAMES: ReadonlySet<string> = new Set([
+  "target",
+  "Cargo.lock",
+  "Package.resolved",
+  "UPSTREAM.md"
+]);
 
 /**
  * Whether a directory entry is part of the crate that ships: dotfiles (`.gitignore`,
- * `.tauri/`), cargo's `target/` and `Cargo.lock`, and `UPSTREAM.md` are not. A `target`
+ * `.tauri/`), cargo's `target/` and `Cargo.lock`, SwiftPM's `Package.resolved` (an iOS build
+ * writes it) and `UPSTREAM.md` are not. A `target`
  * segment would also make the writer refuse the file.
  *
  * @param name - The entry's file or directory name.

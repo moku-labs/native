@@ -35,11 +35,12 @@ describe("embedVendor", () => {
     expect(embedded).toEqual([...VENDORED_FILES]);
   });
 
-  it("skips target/, Cargo.lock, UPSTREAM.md, .tauri and dotfiles (bug: a local cargo build or a note leaks into every generated app)", async () => {
+  it("skips target/, Cargo.lock, Package.resolved, UPSTREAM.md, .tauri and dotfiles (bug: a local cargo or iOS build, or a note, leaks into every generated app)", async () => {
     await put("Cargo.toml", "[package]");
     await put("src/lib.rs", "lib");
     await put("target/debug/build/out.rs", "built");
     await put("Cargo.lock", "lock");
+    await put("ios/Package.resolved", "{}");
     await put("UPSTREAM.md", "notes");
     await put(".tauri/cache.json", "{}");
     await put("android/.gitignore", "build");
