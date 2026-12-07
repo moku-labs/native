@@ -214,6 +214,7 @@ export async function runCompileAndBundle(
         target,
         simulator: opts.simulator,
         aab: opts.aab,
+        debug: profile === "debug",
         exportMethod: ctx.global.signing.apple?.exportMethod,
         env: buildEnvironment(profile, cargoTargetDirectory),
         /**
