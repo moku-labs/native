@@ -1129,6 +1129,18 @@ describe("debug and dev profiles (A26, F133)", () => {
     );
   });
 
+  it.each([
+    [{ debug: true }, true],
+    [{ dev: true }, false],
+    [{}, false]
+  ] as const)("flavor %o → tauri.build gets debug: %s (bug N-ABI: a debug apk compiled all four Rust ABIs)", async (flavor, debug) => {
+    const { ctx, deps, tauri } = createMocks({ projectDir, outDir });
+
+    await runCompileAndBundle(ctx, deps, { target: "android", ...flavor });
+
+    expect(tauri.build).toHaveBeenCalledWith(expect.objectContaining({ debug }));
+  });
+
   it("checks the shell link with the profile, and a stale tree stops the run before collect (bug: a debug apk whose shell calls all fail)", async () => {
     await seedAndroidApk();
     const { ctx, deps, project, emit } = createMocks({ projectDir, outDir });

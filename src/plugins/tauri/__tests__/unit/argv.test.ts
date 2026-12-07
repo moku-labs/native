@@ -86,6 +86,32 @@ const BUILD_CASES: readonly BuildCase[] = [
     name: "android ignores ios-only options",
     opts: { target: "android", simulator: true, exportMethod: "debugging" },
     tail: ["android", "build", "--ci", "--apk"]
+  },
+  {
+    // Bug caught (N-ABI): a debug APK compiled all four Rust ABIs and filled the disk.
+    name: "android debug apk compiles only aarch64",
+    opts: { target: "android", debug: true },
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64"]
+  },
+  {
+    name: "android store apk keeps every ABI (no --target)",
+    opts: { target: "android", debug: false },
+    tail: ["android", "build", "--ci", "--apk"]
+  },
+  {
+    name: "android dev apk keeps every ABI (no --target)",
+    opts: { target: "android", dev: true },
+    tail: ["android", "build", "--ci", "--apk"]
+  },
+  {
+    name: "android aab keeps every ABI even in debug",
+    opts: { target: "android", aab: true, debug: true },
+    tail: ["android", "build", "--ci", "--aab"]
+  },
+  {
+    name: "ios ignores debug",
+    opts: { target: "ios", debug: true },
+    tail: ["ios", "build", "--ci"]
   }
 ];
 

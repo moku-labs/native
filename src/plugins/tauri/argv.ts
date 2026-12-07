@@ -30,11 +30,13 @@ function simulatorTarget(arch: NodeJS.Architecture): string {
  * exports (no `--export-method`, which only applies to a device archive);
  * a device build passes `--export-method` when the app configured one.
  * Android defaults to `--apk` (directly installable) and switches to `--aab`
- * (store submission) on request. Desktop targets take no options.
+ * (store submission) on request. A debug APK compiles only `aarch64` (N-ABI): the test
+ * phones are arm64, and each extra Rust ABI costs gigabytes in the shared cache. Store
+ * builds and every `.aab` keep all four ABIs (no `--target`). Desktop targets take no options.
  *
  * @param nodePath - Resolved `node` binary path.
  * @param tauriJsPath - Resolved `@tauri-apps/cli/tauri.js` entry path.
- * @param opts - Build options (target, simulator, exportMethod, aab).
+ * @param opts - Build options (target, simulator, exportMethod, aab, debug).
  * @param arch - Host architecture, injectable for tests. Defaults to `process.arch`.
  * @returns The full `[nodePath, tauriJsPath, ...]` argv tuple.
  * @example
@@ -59,7 +61,10 @@ export function buildArgv(
   }
 
   if (opts.target === "android") {
-    return [...prefix, "android", "build", "--ci", opts.aab ? "--aab" : "--apk"];
+    if (opts.aab) return [...prefix, "android", "build", "--ci", "--aab"];
+    const apk = [...prefix, "android", "build", "--ci", "--apk"];
+    // N-ABI: a debug APK goes to an arm64 test phone, so only that ABI is compiled.
+    return opts.debug ? [...apk, "--target", "aarch64"] : apk;
   }
 
   return [...prefix, "build", "--ci"];

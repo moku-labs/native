@@ -166,19 +166,21 @@ export type Api = {
    * @param opts.simulator - iOS: build the host's simulator slice instead of a device archive.
    * @param opts.exportMethod - iOS device builds: the `--export-method` to archive with.
    * @param opts.aab - Android: emit a store bundle instead of the default installable APK.
+   * @param opts.debug - Android: a debug APK compiles only the `aarch64` ABI; a store build
+   *   or an `.aab` keeps all four.
    * @param opts.onTick - Called with parsed compile progress ("Compiling crate N/M").
    * @param opts.onOutput - Called with each scrubbed output line.
    * @param opts.env - Extra environment for the tauri CLI, merged over the inherited one, so
    *   the web build tauri runs (`beforeBuildCommand`) can read it. Never changes the argv: the
-   *   debug and dev profiles are still release builds (no `--debug`).
+   *   debug and dev profiles are still release builds (no `--debug`), whatever `env` says.
    * @returns The completed run's result.
    * @throws {Error} A classified `TauriError` on a non-zero exit.
    * @example
    * ```ts
    * // The build plugin's compile phase: the web build reads MOKU_NATIVE_PROFILE, the APK stays --release.
    * const tauri = ctx.require(tauriPlugin);
-   * await tauri.build({ target: "android", env: { MOKU_NATIVE_PROFILE: "debug" } });
-   * // { code: 0, stdout, stderr, durationMs }
+   * await tauri.build({ target: "android", debug: true, env: { MOKU_NATIVE_PROFILE: "debug" } });
+   * // runs `tauri android build --ci --apk --target aarch64`; { code: 0, stdout, stderr, durationMs }
    * ```
    */
   build(opts: BuildOptions): Promise<RunResult>;
