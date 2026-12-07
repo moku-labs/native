@@ -303,8 +303,10 @@ impl<R: Runtime, T: Manager<R>> crate::NotificationExt<R> for T {
 }
 
 /// Initializes the plugin.
-pub fn init<R: Runtime>() -> TauriPlugin<R> {
-    let builder = Builder::new("notification");
+pub fn init<R: Runtime>() -> TauriPlugin<R, Option<Config>> {
+    // The config is an optional map (`icon`, `iconColor`, `sound`), which Android reads in Kotlin.
+    // With the default `()` config a map under `plugins.notification` aborts the app at startup.
+    let builder = Builder::<R, Option<Config>>::new("notification");
     // On mobile the other commands are implemented by the Kotlin and Swift plugins.
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![

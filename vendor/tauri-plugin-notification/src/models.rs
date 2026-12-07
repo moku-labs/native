@@ -962,3 +962,58 @@ mod android {
         }
     }
 }
+
+/// The `plugins.notification` section of `tauri.conf.json`.
+///
+/// Android reads the same keys in its Kotlin `PluginConfig`. Every key is optional and unknown
+/// keys are ignored, so the section may also be absent or `null`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Config {
+    /// Name of the Android drawable used as the small status bar icon.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Android small icon colour, as a hex string.
+    #[serde(default)]
+    pub icon_color: Option<String>,
+    /// Name of the sound resource used when a notification sets none.
+    #[serde(default)]
+    pub sound: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    fn parse(json: &str) -> Option<Config> {
+        serde_json::from_str(json).expect("config must deserialize")
+    }
+
+    #[test]
+    fn config_accepts_absent_null_empty_and_partial_maps() {
+        // an absent section reaches the plugin as the default JSON value, which is null
+        let absent: Option<Config> = serde_json::from_value(serde_json::Value::default()).unwrap();
+        assert_eq!(absent, None);
+        assert_eq!(parse("null"), None);
+        assert_eq!(parse("{}"), Some(Config::default()));
+        assert_eq!(
+            parse(r#"{"icon":"x"}"#),
+            Some(Config {
+                icon: Some("x".into()),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn config_reads_camel_case_keys_and_ignores_unknown_ones() {
+        assert_eq!(
+            parse(r##"{"icon":"i","iconColor":"#fff","sound":"s","other":{"a":1}}"##),
+            Some(Config {
+                icon: Some("i".into()),
+                icon_color: Some("#fff".into()),
+                sound: Some("s".into()),
+            })
+        );
+    }
+}
