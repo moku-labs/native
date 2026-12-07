@@ -19,3 +19,9 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# moku: Jackson reads and writes this plugin's models by reflection (PendingNotification's
+# getters, the schedule (de)serializers named in annotations). A release build of the app
+# shrinks with R8, which stripped them: get_pending failed with "No serializer found for
+# class app.tauri.notification.PendingNotification". Keep the plugin's classes whole.
+-keep class app.tauri.notification.** { *; }

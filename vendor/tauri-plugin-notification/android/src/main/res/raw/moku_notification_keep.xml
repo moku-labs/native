@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- moku: the release resource shrinker cannot see a drawable looked up by name at run time
+     (plugins.notification.icon), so it would drop the small icon moku generates. Keep it. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/moku_notification_icon" />

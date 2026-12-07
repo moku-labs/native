@@ -20,9 +20,11 @@ class NotificationStorage(private val context: Context, private val jsonMapper: 
     val storage = getStorage(NOTIFICATION_STORE_ID)
     val editor = storage.edit()
     for (request in localNotifications) {
-      if (request.schedule != null) {
+      // moku: never store the string "null" for a notification sent without its JSON
+      val json = request.sourceJson
+      if (request.schedule != null && json != null) {
         val key: String = request.id.toString()
-        editor.putString(key, request.sourceJson.toString())
+        editor.putString(key, json)
       }
     }
     editor.apply()
@@ -63,7 +65,8 @@ class NotificationStorage(private val context: Context, private val jsonMapper: 
 
     return try {
       jsonMapper.readValue(notificationString, Notification::class.java)
-    } catch (ex: JSONException) {
+    } catch (ex: Exception) {
+      // moku: a Jackson error is not a JSONException; one bad entry must not crash the alarm receiver
       null
     }
   }

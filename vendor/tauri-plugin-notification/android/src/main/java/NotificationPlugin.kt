@@ -115,7 +115,8 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
     
     notificationManager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    val intent = activity.intent
+    // moku: a tap that came before this load (see EarlyTapCatcher) wins over the launch intent
+    val intent = EarlyTapCatcher.take() ?: activity.intent
     intent?.let {
       onIntent(it)
     }
@@ -158,7 +159,11 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
   @Command
   fun show(invoke: Invoke) {
     val notification = invoke.parseArgs(Notification::class.java)
+    // moku: upstream never fills `sourceJson`, so a tap carried no notification (no id, no
+    // extra) and `getPending` stayed empty. Keep the JSON the page sent, as Capacitor does.
+    notification.sourceJson = invoke.getArgs().toString()
     val id = manager.schedule(notification)
+    notificationStorage.appendNotifications(listOf(notification))
 
     invoke.resolveObject(id)
   }
@@ -166,6 +171,11 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
   @Command
   fun batch(invoke: Invoke) {
     val args = invoke.parseArgs(BatchArgs::class.java)
+    // moku: the same `sourceJson` as `show`, one element of the sent array per notification
+    val sent = invoke.getArgs().optJSONArray("notifications")
+    args.notifications.forEachIndexed { index, notification ->
+      notification.sourceJson = sent?.optJSONObject(index)?.toString()
+    }
 
     val ids = manager.schedule(args.notifications)
     notificationStorage.appendNotifications(args.notifications)
