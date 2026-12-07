@@ -91,6 +91,16 @@ impl<R: Runtime> Notification<R> {
             .map_err(Into::into)
     }
 
+    /// Returns the last notification tap and forgets it, or `None` when no tap is held.
+    ///
+    /// The tap has the shape of an `actionPerformed` event: `actionId`, `inputValue` and the
+    /// `notification` that was tapped.
+    pub fn take_tap(&self) -> crate::Result<Option<serde_json::Value>> {
+        self.0
+            .run_mobile_plugin("takeTap", ())
+            .map_err(Into::into)
+    }
+
     /// Registers the action types a notification can reference
     /// through [`NotificationBuilder::action_type_id`](crate::NotificationBuilder::action_type_id).
     ///

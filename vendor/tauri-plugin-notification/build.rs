@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "delete_channel",
     "create_channel",
     "permission_state",
+    "take_tap",
 ];
 
 fn main() {

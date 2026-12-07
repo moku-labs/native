@@ -11,6 +11,20 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
 
   private var notificationsMap = [String: Notification]()
 
+  // The last tap, kept until `take_tap` collects it. didReceive runs on the main thread and the
+  // command on a Tauri thread, so both go through tapLock.
+  private var heldTap: ReceivedNotification?
+  private let tapLock = NSLock()
+
+  /// Returns the held tap and clears it in one step, so two calls never get the same tap.
+  internal func takeTap() -> ReceivedNotification? {
+    tapLock.lock()
+    defer { tapLock.unlock() }
+    let tap = heldTap
+    heldTap = nil
+    return tap
+  }
+
   internal func saveNotification(_ key: String, _ notification: Notification) {
     notificationsMap.updateValue(notification, forKey: key)
   }
@@ -66,13 +80,18 @@ public class NotificationHandler: NSObject, NotificationHandlerProtocol {
       inputValue = inputType.userText
     }
 
-    try? self.plugin?.trigger(
-      "actionPerformed",
-      data: ReceivedNotification(
-        actionId: actionIdValue,
-        inputValue: inputValue,
-        notification: toActiveNotification(originalNotificationRequest)
-      ))
+    let received = ReceivedNotification(
+      actionId: actionIdValue,
+      inputValue: inputValue,
+      notification: toActiveNotification(originalNotificationRequest)
+    )
+
+    // held before the event fires, so a listener that calls `take_tap` already finds it
+    tapLock.lock()
+    heldTap = received
+    tapLock.unlock()
+
+    try? self.plugin?.trigger("actionPerformed", data: received)
   }
 
   func toActiveNotification(_ request: UNNotificationRequest) -> ActiveNotification {

@@ -477,4 +477,30 @@ Denies the show command without any pre-configured scope.
 
 </td>
 </tr>
+
+<tr>
+<td>
+
+`notification:allow-take-tap`
+
+</td>
+<td>
+
+Enables the take_tap command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notification:deny-take-tap`
+
+</td>
+<td>
+
+Denies the take_tap command without any pre-configured scope.
+
+</td>
+</tr>
 </table>

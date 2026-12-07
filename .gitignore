@@ -36,6 +36,7 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 # Vendored crates: local cargo build output
 vendor/**/target
 vendor/**/Cargo.lock
+vendor/**/.tauri
 
 # Claude Code
 .claude

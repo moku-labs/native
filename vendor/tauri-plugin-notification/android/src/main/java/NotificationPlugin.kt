@@ -83,6 +83,10 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
   private lateinit var notificationManager: NotificationManager
   private lateinit var notificationStorage: NotificationStorage
   private var channelManager = ChannelManager(activity)
+  // The last tap, kept until `take_tap` collects it. `onIntent` runs on the main thread and the
+  // command on a Tauri thread, so both go through `tapLock`.
+  private var heldTap: JSObject? = null
+  private val tapLock = Any()
 
   companion object {
     var instance: NotificationPlugin? = null
@@ -128,7 +132,26 @@ class NotificationPlugin(private val activity: Activity): Plugin(activity) {
     }
     val dataJson = manager.handleNotificationActionPerformed(intent, notificationStorage)
     if (dataJson != null) {
+      // held before the event fires, so a listener that calls `take_tap` already finds it
+      synchronized(tapLock) {
+        heldTap = dataJson
+      }
       trigger("actionPerformed", dataJson)
+    }
+  }
+
+  @Command
+  fun takeTap(invoke: Invoke) {
+    // read and clear in one step: two calls can never both get the same tap
+    val tap = synchronized(tapLock) {
+      val held = heldTap
+      heldTap = null
+      held
+    }
+    if (tap != null) {
+      invoke.resolve(tap)
+    } else {
+      invoke.resolve()
     }
   }
 

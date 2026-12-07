@@ -38,6 +38,15 @@ pub(crate) async fn notify<R: Runtime>(
     builder.show()
 }
 
+/// Returns the last notification tap and forgets it, or `None` when no tap is held.
+#[command]
+pub(crate) async fn take_tap<R: Runtime>(
+    _app: AppHandle<R>,
+    notification: State<'_, Notification<R>>,
+) -> Result<Option<serde_json::Value>> {
+    notification.take_tap()
+}
+
 // The commands below are implemented by the Kotlin and Swift plugins on mobile.
 
 #[cfg(desktop)]

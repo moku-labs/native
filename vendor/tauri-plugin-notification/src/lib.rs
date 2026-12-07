@@ -310,7 +310,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::notify,
         commands::request_permission,
-        commands::is_permission_granted
+        commands::is_permission_granted,
+        commands::take_tap
     ]);
     #[cfg(desktop)]
     let builder = builder
@@ -318,6 +319,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::notify,
             commands::request_permission,
             commands::is_permission_granted,
+            commands::take_tap,
             commands::register_action_types,
             commands::remove_active,
             commands::register_listener,

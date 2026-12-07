@@ -272,6 +272,14 @@ class NotificationPlugin: Plugin {
     })
   }
 
+  @objc public func takeTap(_ invoke: Invoke) {
+    if let tap = notificationHandler.takeTap() {
+      invoke.resolve(tap)
+    } else {
+      invoke.resolve()
+    }
+  }
+
   @objc func createChannel(_ invoke: Invoke) {
     invoke.reject("not implemented")
   }

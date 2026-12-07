@@ -206,6 +206,13 @@ impl<R: Runtime> Notification<R> {
         Ok(PermissionState::Granted)
     }
 
+    /// Returns the last notification tap and forgets it.
+    ///
+    /// Taps are only held on mobile, so this always resolves to `None` on desktop.
+    pub fn take_tap(&self) -> crate::Result<Option<serde_json::Value>> {
+        Ok(None)
+    }
+
     /// Registers the action types a notification can reference
     /// through [`NotificationBuilder::action_type_id`](crate::NotificationBuilder::action_type_id).
     ///
