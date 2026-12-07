@@ -1,15 +1,17 @@
 /**
- * @file build plugin — the Kotlin files tauri's own build script writes for android
- * (`TauriActivity.kt`, N-ID). `tauri`'s `build.rs` copies `mobile/android-codegen/*.kt` into
- * `WRY_ANDROID_KOTLIN_FILES_OUT_DIR` with the app's package, but it declares no
- * `rerun-if-env-changed`: cargo reruns it only when one of its `rerun-if-changed` paths changes,
- * and one of those paths is the `TauriActivity.kt` it wrote last. In the shared Rust cache that
- * file belongs to whichever copy ran the script last, so a copy with another app id (or another
- * worktree path) finds the script fresh, gets no `TauriActivity.kt`, and the Kotlin compile
- * fails with `Unresolved reference 'TauriActivity'`. wry declares its env vars and reruns, which
- * is why its files are there. So before an android build in the shared cache, the build writes
- * the same files itself, from the same template of the locked tauri version, only when their
- * content differs. No Rust recompiles: the script's fingerprint is left alone.
+ * @file build plugin — the files tauri's own build script writes for android (N-ID): the Kotlin
+ * files of `mobile/android-codegen` (`TauriActivity.kt`) and `gen/android/app/proguard-tauri.pro`,
+ * the R8 rule that keeps `TauriActivity.getPluginManager` for its JNI lookup. `tauri`'s
+ * `build.rs` writes both with the app's package (the keep rule without Kotlin's backticks), but
+ * it declares no `rerun-if-env-changed`: cargo reruns it only when one of its `rerun-if-changed`
+ * paths changes, and one of those paths is the `TauriActivity.kt` it wrote last. In the shared
+ * Rust cache that file belongs to whichever copy ran the script last, so a copy with another app
+ * id (or another worktree path) finds the script fresh and gets neither file: the Kotlin compile
+ * fails with `Unresolved reference 'TauriActivity'`, and without the keep rule R8 may strip the
+ * method the runtime looks up. wry declares its env vars and reruns, which is why its files are
+ * there. So before an android build in the shared cache, the build writes the same files itself,
+ * from the templates of the locked tauri version, only when their content differs. No Rust
+ * recompiles: the script's fingerprint is left alone.
  */
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
@@ -28,9 +30,16 @@ const GENERATED_DIRECTORY = "generated";
 /** Where the template lives inside the tauri crate (tauri's `build.rs` reads the same path). */
 const CODEGEN_SEGMENTS = ["mobile", "android-codegen"];
 
+/** The R8 keep-rule template inside the tauri crate (`include_str!` in tauri's `build.rs`). */
+const PROGUARD_TEMPLATE_SEGMENTS = ["mobile", "proguard-tauri.pro"];
+
+/** Where tauri's `build.rs` writes the keep rules, below `src-tauri`. */
+const PROGUARD_OUTPUT_SEGMENTS = ["gen", "android", "app", "proguard-tauri.pro"];
+
 /** The placeholders tauri's `build.rs` replaces. */
 const PACKAGE_PLACEHOLDER = "{{package}}";
 const LIBRARY_PLACEHOLDER = "{{library}}";
+const PROGUARD_PACKAGE_PLACEHOLDER = "$PACKAGE";
 
 /** `package <name>` at the start of a Kotlin line, the name captured. */
 const PACKAGE_LINE_PATTERN = /^package\s+(\S+)/m;
@@ -140,6 +149,22 @@ export function renderCodegen(
 }
 
 /**
+ * Fills the keep-rule template the way tauri's `build.rs` does: `$PACKAGE` becomes the package
+ * without Kotlin's keyword backticks.
+ *
+ * @param template - The `proguard-tauri.pro` template text.
+ * @param kotlinPackage - The package, as MainActivity.kt names it.
+ * @returns The file content.
+ * @example
+ * ```ts
+ * renderProguard("-keep class $PACKAGE.TauriActivity", "com.acme.`in`"); // "-keep class com.acme.in.TauriActivity"
+ * ```
+ */
+export function renderProguard(template: string, kotlinPackage: string): string {
+  return template.replaceAll(PROGUARD_PACKAGE_PLACEHOLDER, kotlinPackage.replaceAll("`", ""));
+}
+
+/**
  * Reads a UTF-8 file, or nothing when it cannot be read.
  *
  * @param file - The file.
@@ -154,17 +179,14 @@ async function readText(file: string): Promise<string | undefined> {
 }
 
 /**
- * Finds the template directory of one tauri version among the cargo home's registry sources
- * (one directory per registry index).
+ * Finds the tauri crate of one version among the cargo home's registry sources (one directory
+ * per registry index): the first that holds the android codegen templates.
  *
  * @param cargoHome - The cargo home.
  * @param version - The locked tauri version.
- * @returns The `mobile/android-codegen` directory, or undefined when no registry has it.
+ * @returns The crate directory, or undefined when no registry has it.
  */
-async function findCodegenDirectory(
-  cargoHome: string,
-  version: string
-): Promise<string | undefined> {
+async function findTauriCrate(cargoHome: string, version: string): Promise<string | undefined> {
   const sources = path.join(cargoHome, "registry", "src");
   let indexes: string[];
   try {
@@ -173,18 +195,91 @@ async function findCodegenDirectory(
     return undefined;
   }
   for (const index of indexes.toSorted()) {
-    const candidate = path.join(sources, index, `tauri-${version}`, ...CODEGEN_SEGMENTS);
-    if (existsSync(candidate)) return candidate;
+    const crate = path.join(sources, index, `tauri-${version}`);
+    if (existsSync(path.join(crate, ...CODEGEN_SEGMENTS))) return crate;
   }
   return undefined;
 }
 
 /**
+ * Writes a file only when its content differs, creating its directory.
+ *
+ * @param file - The file.
+ * @param content - The content it must have.
+ * @returns Whether the file was written.
+ */
+async function writeIfChanged(file: string, content: string): Promise<boolean> {
+  if ((await readText(file)) === content) return false;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, content, "utf8");
+  return true;
+}
+
+/**
  * Writes the Kotlin files of tauri's `mobile/android-codegen` into the app package's
- * `generated` directory, each only when its content differs, so a copy built against a shared
- * Rust cache always has its own `TauriActivity.kt`. A tree with no MainActivity.kt for the
- * identifier, or a project with no `Cargo.lock`, is left alone (debug log); a tauri version
- * whose template is not in the cargo registry is a warn, and the build goes on as before.
+ * `generated` directory, each only when its content differs.
+ *
+ * @param ctx - The build pipeline's domain context (the log).
+ * @param crate - The tauri crate directory.
+ * @param fill - The package directory, the Kotlin package and the library name.
+ * @param fill.packageDirectory - The app's package directory.
+ * @param fill.kotlinPackage - The package as MainActivity.kt names it.
+ * @param fill.library - The Rust library name, if the manifest names one.
+ * @returns The files written.
+ */
+async function writeKotlinFiles(
+  ctx: BuildContext,
+  crate: string,
+  fill: { packageDirectory: string; kotlinPackage: string; library: string | undefined }
+): Promise<string[]> {
+  const codegen = path.join(crate, ...CODEGEN_SEGMENTS);
+  const outDirectory = path.join(fill.packageDirectory, GENERATED_DIRECTORY);
+  const written: string[] = [];
+  const templates = await readdir(codegen);
+  for (const name of templates.toSorted()) {
+    const template = await readText(path.join(codegen, name));
+    const content =
+      template === undefined
+        ? undefined
+        : renderCodegen(template, fill.kotlinPackage, fill.library);
+    if (content === undefined) {
+      ctx.log.warn("build:tauri-activity:unrendered", { template: name, library: fill.library });
+      continue;
+    }
+    const file = path.join(outDirectory, name);
+    if (await writeIfChanged(file, content)) written.push(file);
+  }
+  return written;
+}
+
+/**
+ * Writes `gen/android/app/proguard-tauri.pro` from tauri's `mobile/proguard-tauri.pro`, only
+ * when its content differs. A crate without the template writes nothing.
+ *
+ * @param crate - The tauri crate directory.
+ * @param sourceTauri - The generated project's `src-tauri` directory.
+ * @param kotlinPackage - The package as MainActivity.kt names it.
+ * @returns The files written.
+ */
+async function writeProguardRules(
+  crate: string,
+  sourceTauri: string,
+  kotlinPackage: string
+): Promise<string[]> {
+  const template = await readText(path.join(crate, ...PROGUARD_TEMPLATE_SEGMENTS));
+  if (template === undefined) return [];
+  const file = path.join(sourceTauri, ...PROGUARD_OUTPUT_SEGMENTS);
+  return (await writeIfChanged(file, renderProguard(template, kotlinPackage))) ? [file] : [];
+}
+
+/**
+ * Writes what tauri's `build.rs` writes for android, from the locked tauri version's templates,
+ * each file only when its content differs: the Kotlin files of `mobile/android-codegen` into the
+ * app package's `generated` directory (`TauriActivity.kt`), and `gen/android/app/proguard-tauri.pro`
+ * (the R8 keep rule for `TauriActivity.getPluginManager`). So a copy built against a shared Rust
+ * cache always has its own. A tree with no MainActivity.kt for the identifier, or a project with
+ * no `Cargo.lock`, is left alone (debug log); a tauri version that is not in the cargo registry
+ * is a warn, and the build goes on as before.
  *
  * @param ctx - The build pipeline's domain context (the log).
  * @param input - The project directory, cargo home and identifier.
@@ -211,8 +306,8 @@ export async function ensureTauriActivity(
     return [];
   }
 
-  const codegen = await findCodegenDirectory(input.cargoHome, version);
-  if (codegen === undefined) {
+  const crate = await findTauriCrate(input.cargoHome, version);
+  if (crate === undefined) {
     ctx.log.warn("build:tauri-activity:no-template", { version, cargoHome: input.cargoHome });
     return [];
   }
@@ -220,23 +315,10 @@ export async function ensureTauriActivity(
   // Fill every template like tauri's build.rs, writing only what differs.
   const manifest = await readText(path.join(sourceTauri, "Cargo.toml"));
   const library = manifest === undefined ? undefined : libraryNameOf(manifest);
-  const outDirectory = path.join(packageDirectory, GENERATED_DIRECTORY);
-  const written: string[] = [];
-  const templates = await readdir(codegen);
-  for (const name of templates.toSorted()) {
-    const template = await readText(path.join(codegen, name));
-    const content =
-      template === undefined ? undefined : renderCodegen(template, kotlinPackage, library);
-    if (content === undefined) {
-      ctx.log.warn("build:tauri-activity:unrendered", { template: name, library });
-      continue;
-    }
-    const file = path.join(outDirectory, name);
-    if ((await readText(file)) === content) continue;
-    await mkdir(outDirectory, { recursive: true });
-    await writeFile(file, content, "utf8");
-    written.push(file);
-  }
+  const written = [
+    ...(await writeKotlinFiles(ctx, crate, { packageDirectory, kotlinPackage, library })),
+    ...(await writeProguardRules(crate, sourceTauri, kotlinPackage))
+  ];
 
   if (written.length > 0) ctx.log.info("build:tauri-activity", { version, written });
   return written;
