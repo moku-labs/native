@@ -147,12 +147,13 @@ function buildBundle(input: GeneratorInput) {
  * Builds the `plugins` block — one `plugins.<name>` key per capability that actually
  * carries config.
  *
- * A capability whose Tauri plugin takes NO config (store, notification,
- * clipboard-manager) deserializes its config slot as `unit`, so an empty map there is a
- * TYPE error that aborts the app at startup:
- * `PluginInitialization("clipboard-manager", "… invalid type: map, expected unit")`. An
- * empty fragment therefore produces no key at all. The `plugins` object itself always
- * exists — Tauri accepts it empty.
+ * A capability whose Tauri plugin takes NO config (store, clipboard-manager) deserializes
+ * its config slot as `unit`, so an empty map there is a TYPE error that aborts the app at
+ * startup: `PluginInitialization("clipboard-manager", "… invalid type: map, expected unit")`.
+ * An empty fragment therefore produces no key at all. `notification` is the exception: its
+ * vendored crate takes an optional map (patch P4), and the packager always writes
+ * `{ icon }`, so the key exists on every target and desktop and iOS ignore the icon. The
+ * `plugins` object itself always exists — Tauri accepts it empty.
  *
  * @param capabilities - Capabilities resolved and platform-filtered for this target.
  * @returns The `plugins` object for tauri.conf.json, keyed by capability name.
@@ -160,6 +161,7 @@ function buildBundle(input: GeneratorInput) {
  * ```ts
  * buildPlugins([resolve("store"), resolve("deep-link", { mode: "scheme", scheme: "app" })]);
  * // { "deep-link": { desktop: …, mobile: … } } — store contributes no key
+ * buildPlugins([resolve("notification")]); // { notification: { icon: "moku_notification_icon" } }
  * ```
  */
 function buildPlugins(

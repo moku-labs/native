@@ -345,10 +345,11 @@ describe("build plugin integration", () => {
           );
           await mkdir(apkDir, { recursive: true });
           await writeFile(path.join(apkDir, "app-universal-release.apk"), "apk-bytes", "utf8");
-          // tauri links the generated shell crate into the Gradle settings during the build.
+          // tauri links the generated shell crate into the Gradle settings during the build,
+          // by the crate's directory under plugins/.
           await writeFile(
             path.join(genDir, "tauri.settings.gradle"),
-            "include ':moku-shell'\n",
+            "include ':tauri-plugin-moku-shell'\nproject(':tauri-plugin-moku-shell').projectDir = new File(\"../../../../plugins/moku-shell/android\")\n",
             "utf8"
           );
           opts.onLine?.("Bundling application (app-universal-release.apk)");

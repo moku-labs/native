@@ -51,6 +51,7 @@
     "validate": "publint && attw --pack . --profile node16",
     "lint": "biome check . && eslint .",
     "typecheck": "tsc --noEmit",
+    "vendor:notification": "bun scripts/vendor-notification.ts",
     "lint:fix": "biome check --write . && eslint --fix .",
     "format": "biome format --write .",
     "test": "vitest run --project unit --project integration",

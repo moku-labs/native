@@ -137,6 +137,15 @@ describe("generateCargo", () => {
     expect(dependencies).toContain('tauri-plugin-moku-shell = { path = "../plugins/moku-shell" }');
   });
 
+  it("links notification as a path crate, never the crates.io line (bug: the app builds the unpatched published plugin)", () => {
+    const dependencies = dependenciesTable(cargoFor("ios", [resolve("notification")]));
+
+    expect(dependencies).toContain(
+      'tauri-plugin-notification = { path = "../plugins/notification" }'
+    );
+    expect(dependencies).not.toContain('tauri-plugin-notification = "');
+  });
+
   it("writes the exact Cargo.toml for a composed mobile app", () => {
     expect(cargoFor("ios", [resolve("store"), resolve("haptics")])).toBe(
       [

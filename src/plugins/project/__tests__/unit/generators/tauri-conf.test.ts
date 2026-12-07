@@ -19,6 +19,8 @@ const deepLinkConf = {
   mobile: [{ scheme: ["mycoolapp"], appLink: false }]
 };
 
+const notificationConf = { icon: "moku_notification_icon" };
+
 /** The conf of a target whose `app.buildNumber` is `buildNumber`. */
 const confWithBuildNumber = (target: "android" | "ios" | "macos", buildNumber: string) => {
   const app = { name: "My Cool App", identifier: "com.example.mycoolapp", buildNumber };
@@ -154,8 +156,8 @@ describe("generateTauriConf", () => {
 
   it("carries a plugins block holding ONLY the capabilities that have config", () => {
     const conf = confFor("macos");
-    // All five are composed; deep-link is the only one whose Tauri plugin takes config.
-    expect(conf.plugins).toEqual({ "deep-link": deepLinkConf });
+    // All five are composed; deep-link and notification are the two whose plugin takes config.
+    expect(conf.plugins).toEqual({ "deep-link": deepLinkConf, notification: notificationConf });
   });
 
   it("keeps an empty plugins object when nothing is composed", () => {
@@ -165,18 +167,28 @@ describe("generateTauriConf", () => {
   });
 
   it("writes NO key for a capability whose Tauri plugin deserializes unit", () => {
-    // store, notification and clipboard-manager take no config at all: a `{}` map under
-    // their key aborts startup with `invalid type: map, expected unit`.
+    // store and clipboard-manager take no config at all: a `{}` map under their key aborts
+    // startup with `invalid type: map, expected unit`.
     const content = contentComposing("macos", [
       resolve("store"),
-      resolve("notification"),
       resolve("clipboard-manager"),
       resolve("tray")
     ]);
 
     expect(JSON.parse(content).plugins).toEqual({});
     expect(content).not.toContain("clipboard-manager");
-    expect(content).not.toContain("notification");
+  });
+
+  it.each([
+    "macos",
+    "windows",
+    "linux",
+    "ios",
+    "android"
+  ] as const)("writes plugins.notification.icon on %s (bug: Android shows the default icon, or a target gets no map and the vendored crate's config is never exercised)", target => {
+    const conf = JSON.parse(contentComposing(target, [resolve("notification")]));
+
+    expect(conf.plugins.notification.icon).toBe("moku_notification_icon");
   });
 
   it("writes the deep-link key in desktop+mobile form, and only that key", () => {
@@ -190,7 +202,7 @@ describe("generateTauriConf", () => {
 
   it("omits tray's plugins block on a mobile target (platform-filtered upstream)", () => {
     const conf = confFor("ios");
-    expect(conf.plugins).toEqual({ "deep-link": deepLinkConf });
+    expect(conf.plugins).toEqual({ "deep-link": deepLinkConf, notification: notificationConf });
   });
 
   it("writes the first window with its title only when no background colour is set", () => {

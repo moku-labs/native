@@ -11,6 +11,7 @@ import { generateBuildScript } from "./generators/build-script";
 import { generateCapabilities } from "./generators/capabilities";
 import { generateCargo } from "./generators/cargo";
 import { generateEntitlements } from "./generators/entitlements";
+import { generateNotification } from "./generators/notification";
 import { generatePurchases } from "./generators/purchases";
 import { generateRust } from "./generators/rust";
 import { generateShell } from "./generators/shell";
@@ -28,6 +29,7 @@ import { resolveLaunch } from "./mobile/launch-still";
 import { patchMobile } from "./mobile/patch";
 import { checkShellLinked } from "./mobile/shell-link";
 import { debugKeystorePath, resolveDebugKeystore } from "./mobile/signing";
+import { NOTIFICATION_ICON_FILE, readNotificationIcon } from "./notification-icon";
 import { orientationManifest } from "./orientation";
 import { detectPageAgent } from "./page-agent";
 import { comparableRealPath } from "./paths";
@@ -107,13 +109,61 @@ function resolveDerivedPath(target: string): string {
 
 /**
  * Creates the project plugin API surface — capability registry + `.moku/tauri`
- * generators (the shell and purchases crates among them) + write-if-changed writer + mobile
+ * generators (the shell, purchases and notification crates among them) + write-if-changed writer + mobile
  * completeness/patch/icon/link/clean + the page agent scan.
  *
  * @param ctx - Plugin context (global config, log, env).
  * @returns The `project` plugin's public API.
  */
 export function createProjectApi(ctx: ProjectContext): Api {
+  /**
+   * Implements {@link Api.ensureIconSource}.
+   *
+   * @returns See {@link Api.ensureIconSource}.
+   * @throws {Error} See {@link Api.ensureIconSource}.
+   */
+  const ensureIconSource = async (): Promise<string> => {
+    const configured = ctx.global.app.icon;
+    if (!configured) {
+      const placeholder = path.resolve(ctx.global.projectDir, "placeholder-icon.png");
+      const action = await writeIfChanged(placeholder, placeholderIconPng(), ctx.global.projectDir);
+      ctx.log.debug("project:ensureIconSource", { path: placeholder, action });
+      return placeholder;
+    }
+
+    const resolved = path.resolve(configured);
+    if (existsSync(resolved)) return resolved;
+
+    throw new Error(
+      `[native] app.icon "${configured}" was not found at ${resolved}.\n  Point config.app.icon at a 1024x1024 PNG, or unset it to use the generated placeholder.`
+    );
+  };
+
+  /**
+   * Reads the Android small notification icon for a `generate` pass: only on android, and only
+   * when `notification` is composed. Read before anything is written, so a bad icon fails the
+   * pass with no half-generated tree.
+   *
+   * @param target - The packaging target being generated for.
+   * @param capabilities - The capabilities resolved for that target.
+   * @returns Where the PNG goes (relative to `projectDir`) and its bytes, or undefined when
+   *   this pass has no notification icon.
+   */
+  const readNotificationIconFor = async (
+    target: GeneratorInput["target"],
+    capabilities: GeneratorInput["capabilities"]
+  ): Promise<{ path: string; bytes: Uint8Array } | undefined> => {
+    const directory = capabilities.find(capability => capability.name === "notification")
+      ?.localCrate?.directory;
+    if (target !== "android" || directory === undefined) return undefined;
+
+    const bytes = await readNotificationIcon({
+      configured: ctx.global.capabilities.notification?.icon,
+      appIconSource: ensureIconSource
+    });
+    return { path: `${directory}/${NOTIFICATION_ICON_FILE}`, bytes };
+  };
+
   /**
    * Implements {@link Api.generate}.
    *
@@ -136,7 +186,7 @@ export function createProjectApi(ctx: ProjectContext): Api {
       profile
     };
 
-    // Render every generated artifact, the local crates (shell, then purchases) last.
+    // Render every generated artifact, the local crates (shell, purchases, notification) last.
     const artifacts = [
       ...generateTauriConf(input),
       ...generateCargo(input),
@@ -146,21 +196,32 @@ export function createProjectApi(ctx: ProjectContext): Api {
       ...generateEntitlements(input),
       ...generateSidecar(input),
       ...generateShell(input, profile),
-      ...generatePurchases(input, profile)
+      ...generatePurchases(input, profile),
+      ...generateNotification(input)
     ];
+    const notificationIcon = await readNotificationIconFor(opts.target, capabilities);
 
-    // Write each one only when its content changed, and sort it into its bucket.
+    // Write each one only when its content changed, and sort it into its bucket. The
+    // notification icon is binary, so it is written beside the text artifacts, not among them.
     const buckets: Record<"written" | "unchanged" | "skipped", string[]> = {
       written: [],
       unchanged: [],
       skipped: []
     };
-    for (const artifact of artifacts) {
-      const fullPath = path.join(ctx.global.projectDir, artifact.path);
-      const action = await writeIfChanged(fullPath, artifact.content, ctx.global.projectDir);
+    /**
+     * Writes one file below `projectDir` when its content changed, into its bucket.
+     *
+     * @param relativePath - The path relative to `projectDir`.
+     * @param content - The file text or bytes.
+     */
+    const writeInto = async (relativePath: string, content: string | Uint8Array) => {
+      const fullPath = path.join(ctx.global.projectDir, relativePath);
+      const action = await writeIfChanged(fullPath, content, ctx.global.projectDir);
       buckets[action].push(fullPath);
       ctx.log.debug("project:generate:artifact", { path: fullPath, action });
-    }
+    };
+    for (const artifact of artifacts) await writeInto(artifact.path, artifact.content);
+    if (notificationIcon) await writeInto(notificationIcon.path, notificationIcon.bytes);
 
     // Report the pass, then hand the buckets back.
     ctx.log.info("project:generate", {
@@ -305,29 +366,6 @@ export function createProjectApi(ctx: ProjectContext): Api {
       target: opts.target,
       profile: opts.profile ?? "store"
     });
-
-  /**
-   * Implements {@link Api.ensureIconSource}.
-   *
-   * @returns See {@link Api.ensureIconSource}.
-   * @throws {Error} See {@link Api.ensureIconSource}.
-   */
-  const ensureIconSource = async (): Promise<string> => {
-    const configured = ctx.global.app.icon;
-    if (!configured) {
-      const placeholder = path.resolve(ctx.global.projectDir, "placeholder-icon.png");
-      const action = await writeIfChanged(placeholder, placeholderIconPng(), ctx.global.projectDir);
-      ctx.log.debug("project:ensureIconSource", { path: placeholder, action });
-      return placeholder;
-    }
-
-    const resolved = path.resolve(configured);
-    if (existsSync(resolved)) return resolved;
-
-    throw new Error(
-      `[native] app.icon "${configured}" was not found at ${resolved}.\n  Point config.app.icon at a 1024x1024 PNG, or unset it to use the generated placeholder.`
-    );
-  };
 
   /**
    * Implements {@link Api.clean}.
