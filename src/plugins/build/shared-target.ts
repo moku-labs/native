@@ -15,6 +15,7 @@ import { acquireBuildLock, type BuildLock } from "./build-lock";
 import { findTargetDirectoryConfig } from "./cargo-config";
 import { isStrictlyInside } from "./collect";
 import { emitPhase } from "./phase";
+import { ensureTauriActivity } from "./tauri-activity";
 import type { BuildContext, BuildDeps, BuildSeams, GitProbe } from "./types";
 
 /** The lock directory's name inside the cache directory. */
@@ -791,7 +792,8 @@ async function releaseQuietly(
  * build, reported as compile progress), probe `rustc -V` and pick this toolchain's directory,
  * move or drop a legacy pre-toolchain cache, stamp the toolchain directory (resetting it on a
  * stamp mismatch), prune sibling toolchains unused for fourteen days, seed `Cargo.lock`, clean
- * the crates another copy built last, run the build with this toolchain's Cargo target, save
+ * the crates another copy built last, on android write this copy's `TauriActivity.kt`
+ * (`tauri-activity.ts`), run the build with this toolchain's Cargo target, save
  * `Cargo.lock`, and release the lock whether the build passed or threw (a failing release is a
  * warn, never the build's error). With no shared cache the step simply runs, with no target.
  *
@@ -858,6 +860,14 @@ export async function runWithSharedCache(
     // copy without one, which would then win over the cached lock.
     await seedCargoLock(ctx, shared);
     await reconcileOwners(deps, shared, place);
+    // tauri's build script may stay fresh on another copy's TauriActivity.kt: write this copy's.
+    if (target === "android") {
+      await ensureTauriActivity(ctx, {
+        projectDir: shared.projectDir,
+        cargoHome: cargoHomeOf(ctx, seams.sharedTarget.home),
+        identifier: ctx.global.app.identifier
+      });
+    }
     await run(place.targetDir);
     await saveCargoLock(ctx, shared);
   } finally {
