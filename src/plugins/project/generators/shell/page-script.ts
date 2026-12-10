@@ -1,28 +1,58 @@
 /**
  * @file project plugin generator — the shell crate's `src/page.js`: the page contract
- * `globalThis.__MOKU_NATIVE__` v1, installed before page scripts, with its `purchases`
- * member when the `purchases` crate is composed beside the shell.
+ * `globalThis.__MOKU_NATIVE__` v1, installed before page scripts. Android gets the full
+ * contract, with its `purchases` member when the `purchases` crate is composed beside the
+ * shell; iOS gets the minimal one (no Kotlin side, so no IPC). Both carry the device Rust read
+ * at start, in place of the device placeholder.
  */
 import type { BuildProfile } from "../../../../config";
 import type { GeneratorInput } from "../types";
-import { SHELL_GENERATED_NOTICE } from "./rust";
+import { SHELL_DEVICE_PLACEHOLDER, SHELL_GENERATED_NOTICE } from "./rust";
 
 /** The version the build id falls back to — the same default Cargo.toml and tauri.conf.json use. */
 const DEFAULT_VERSION = "0.1.0";
 
 /**
- * The contract itself, after the four baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`,
- * `PURCHASES`).
+ * The device normalizer both platforms share, after the baked constants (`DEVICE` among them).
+ * `model` and `manufacturer` come out a non-empty trimmed string or `null`, `sdk` and `ramGb`
+ * a positive integer or `null`; anything that is not an object reads as all-null. The result
+ * is frozen, and is never `null` itself.
+ */
+const DEVICE_BODY = `  function text(value) {
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  }
+
+  function count(value) {
+    return typeof value === "number" && isFinite(value) && value > 0 && Math.floor(value) === value
+      ? value
+      : null;
+  }
+
+  function normalizeDevice(raw) {
+    var source = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    return Object.freeze({
+      model: text(source.model),
+      manufacturer: text(source.manufacturer),
+      sdk: count(source.sdk),
+      ramGb: count(source.ramGb)
+    });
+  }
+`;
+
+/**
+ * The Android contract, after the baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`,
+ * `DEVICE`, `PURCHASES`) and {@link DEVICE_BODY}.
  * Plain ES2019 that reaches the page only through `globalThis`, so a test can run it
  * against a fake page. IPC goes through `__TAURI_INTERNALS__.invoke`, which every Tauri page
- * carries, looked up at call time. Additive changes keep `version: 1`.
+ * carries, looked up at call time. `device` is the Rust value from the first read on; the
+ * Kotlin `info` answer only fills what Rust could not read. Additive changes keep `version: 1`.
  */
-const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
+const ANDROID_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
   var MAX_LOG_CHARS = 4000;
   var LEVELS = ["log", "info", "warn", "error", "debug"];
   var state = {
     insets: Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 }),
-    device: null,
+    device: normalizeDevice(DEVICE),
     maxHz: null
   };
 
@@ -96,15 +126,26 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
     }
   }
 
+  // The Rust read wins: a field that is null there is taken from the Kotlin answer, and the
+  // frozen device is swapped only when one changed. ramGb has no fallback (Kotlin has none).
   function fill(answer) {
     if (!answer || typeof answer !== "object") return;
-    var device = answer.device;
-    if (device && typeof device === "object") {
-      state.device = Object.freeze({
-        model: String(device.model),
-        manufacturer: String(device.manufacturer),
-        sdk: Number(device.sdk)
+    if (answer.device && typeof answer.device === "object") {
+      var fallback = normalizeDevice(answer.device);
+      var next = {
+        model: state.device.model,
+        manufacturer: state.device.manufacturer,
+        sdk: state.device.sdk,
+        ramGb: state.device.ramGb
+      };
+      var changed = false;
+      ["model", "manufacturer", "sdk"].forEach(function (key) {
+        if (next[key] === null && fallback[key] !== null) {
+          next[key] = fallback[key];
+          changed = true;
+        }
       });
+      if (changed) state.device = Object.freeze(next);
     }
     if (typeof answer.maxHz === "number") state.maxHz = answer.maxHz;
   }
@@ -183,6 +224,7 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
     version: 1,
     platform: PLATFORM,
     build: Object.freeze({ profile: PROFILE, id: BUILD_ID }),
+    // The Rust read from the first script on; the info answer may fill a null field of it.
     get device() {
       return state.device;
     },
@@ -229,11 +271,32 @@ const CONTRACT_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
   }, noop);`;
 
 /**
+ * The iOS contract, after the baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`, `DEVICE`) and
+ * {@link DEVICE_BODY}. iOS has no Kotlin side: no IPC, no push, no console forwarding, no
+ * `display`, `thermal`, `insets`, `share` or `purchases` (a `display.setFrameRate` that always
+ * rejects would make the engine's time plugin treat iOS as a full shell). `ready` is already
+ * resolved. Only `device` carries data.
+ */
+const IOS_BODY = `  var shell = {
+    version: 1,
+    platform: PLATFORM,
+    build: Object.freeze({ profile: PROFILE, id: BUILD_ID }),
+    device: normalizeDevice(DEVICE),
+    ready: Promise.resolve()
+  };
+  Object.defineProperty(g, "__MOKU_NATIVE__", { value: Object.freeze(shell), enumerable: true });`;
+
+/**
  * Builds the page contract script for one app and profile. The build profile and id are
  * baked in at generate time: the store and dev profiles read `"release"` on the page, and the
  * id is `"<app.version>+<app.buildNumber ?? 0>"`, with `"-debug"` in the debug profile.
- * `PURCHASES` is baked from the composition: true when `purchases` is in `input.capabilities`,
- * which adds the frozen `__MOKU_NATIVE__.purchases`. A second run of the script in the same
+ * The script carries the device placeholder once ({@link SHELL_DEVICE_PLACEHOLDER}): the
+ * crate's Rust replaces it with the device it read, and `__MOKU_NATIVE__.device` is that value,
+ * frozen, from the first script on (never `null`; unreplaced it is the all-null object).
+ * For `target: "ios"` the script is the minimal contract (`version`, `platform`, `build`,
+ * `device`, `ready`) and never calls IPC. Otherwise it is the full Android contract:
+ * `PURCHASES` is baked from the composition (true when `purchases` is in `input.capabilities`,
+ * which adds the frozen `__MOKU_NATIVE__.purchases`). A second run of the script in the same
  * frame is a no-op.
  *
  * @param input - The generator input (target, app version and build number, capabilities).
@@ -249,6 +312,7 @@ export function shellPageScript(input: GeneratorInput, profile: BuildProfile): s
   const build = `${version ?? DEFAULT_VERSION}+${buildNumber ?? "0"}`;
   const id = profile === "debug" ? `${build}-debug` : build;
   const pageProfile = profile === "debug" ? "debug" : "release";
+  const ios = input.target === "ios";
   const purchases = input.capabilities.some(capability => capability.name === "purchases");
 
   return [
@@ -262,8 +326,11 @@ export function shellPageScript(input: GeneratorInput, profile: BuildProfile): s
     `  var PLATFORM = ${JSON.stringify(input.target)};`,
     `  var PROFILE = ${JSON.stringify(pageProfile)};`,
     `  var BUILD_ID = ${JSON.stringify(id)};`,
-    `  var PURCHASES = ${String(purchases)};`,
-    CONTRACT_BODY,
+    // Rust replaces this token with the device JSON at init(); until then it reads null.
+    `  var DEVICE = ${SHELL_DEVICE_PLACEHOLDER};`,
+    ...(ios ? [] : [`  var PURCHASES = ${String(purchases)};`]),
+    DEVICE_BODY,
+    ios ? IOS_BODY : ANDROID_BODY,
     "})();",
     ""
   ].join("\n");

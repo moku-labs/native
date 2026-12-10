@@ -1,9 +1,12 @@
+/* eslint-disable unicorn/no-null -- the device fields are `null` by contract: `null` is the
+   page contract's "unreadable", and a test must write the value the page reads. */
 import { Buffer } from "node:buffer";
 import { runInThisContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 import type { BuildProfile } from "../../../../../config";
 import { shellPageScript } from "../../../generators/shell/page-script";
+import { SHELL_DEVICE_PLACEHOLDER } from "../../../generators/shell/rust";
 import type { GeneratorInput } from "../../../generators/types";
 import { resolve } from "../../../registry";
 import { generatorInputWith } from "./fixtures";
@@ -17,12 +20,20 @@ type PageEvent = { type: string; detail: unknown };
 /** The four safe-area insets, in CSS px. */
 type Insets = { top: number; right: number; bottom: number; left: number };
 
+/** The device the Rust side reads at start; every field is null when unreadable. */
+type Device = {
+  model: string | null;
+  manufacturer: string | null;
+  sdk: number | null;
+  ramGb: number | null;
+};
+
 /** The page contract v1, as the engine reads it. */
 type MokuNative = {
   version: number;
   platform: string;
   build: { profile: string; id: string };
-  device: { model: string; manufacturer: string; sdk: number } | null;
+  device: Device;
   ready: Promise<void>;
   display: { maxHz: number | null; setFrameRate(fps: number | null): Promise<unknown> };
   thermal: { read(): Promise<unknown> };
@@ -44,7 +55,7 @@ type ConsoleLevel = "log" | "info" | "warn" | "error" | "debug";
 
 /** A minimal page global: IPC, console, the root element's style, events and `btoa`. No DOM lib. */
 type FakePage = {
-  __TAURI_INTERNALS__: { invoke: Invoke };
+  __TAURI_INTERNALS__?: { invoke: Invoke };
   __MOKU_NATIVE__?: MokuNative;
   __MOKU_NATIVE_PUSH__?: (kind: string, detail: unknown) => void;
   console: Record<ConsoleLevel, (...parts: unknown[]) => void>;
@@ -60,6 +71,16 @@ const APP = { name: "My Cool App", identifier: "com.example.mycoolapp" };
 const INPUT = generatorInputWith("android", {
   app: { ...APP, version: "1.2.3", buildNumber: "7" }
 });
+
+const IOS_INPUT = generatorInputWith("ios", {
+  app: { ...APP, version: "1.2.3", buildNumber: "7" }
+});
+
+/** What the Rust side reads on the Samsung A26. */
+const A26: Device = { model: "SM-A266B", manufacturer: "samsung", sdk: 36, ramGb: 6 };
+
+/** The device with nothing readable: what the page shows when Rust left the placeholder alone. */
+const NO_DEVICE: Device = { model: null, manufacturer: null, sdk: null, ramGb: null };
 
 /** Answers every call the script makes at start; a test overrides single commands. */
 const answers =
@@ -80,18 +101,26 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 /**
  * Evaluates the generated `src/page.js` against a fresh fake page, the way the WebView runs
- * an init script at document start (`times: 2` evaluates it twice on the same page).
+ * an init script at document start (`times: 2` evaluates it twice on the same page). `device`
+ * is what the Rust side puts in place of the placeholder (as JSON); left out, the placeholder
+ * stays. `ipc: false` leaves the page without `__TAURI_INTERNALS__`.
  */
 function installPage(
   profile: BuildProfile,
-  options: { invoke?: Invoke; input?: GeneratorInput; times?: number } = {}
+  options: {
+    invoke?: Invoke;
+    input?: GeneratorInput;
+    times?: number;
+    device?: unknown;
+    ipc?: boolean;
+  } = {}
 ) {
   const events: PageEvent[] = [];
   const style = new Map<string, string>();
   const original = { log: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
   const ipc = vi.fn(options.invoke ?? answers());
   const page: FakePage = {
-    __TAURI_INTERNALS__: { invoke: ipc },
+    ...(options.ipc === false ? {} : { __TAURI_INTERNALS__: { invoke: ipc } }),
     console: { ...original },
     document: {
       documentElement: { style: { setProperty: (name, value) => style.set(name, value) } }
@@ -109,7 +138,11 @@ function installPage(
     addEventListener: vi.fn()
   };
 
-  const script = shellPageScript(options.input ?? INPUT, profile);
+  const generated = shellPageScript(options.input ?? INPUT, profile);
+  const script =
+    "device" in options
+      ? generated.replace(SHELL_DEVICE_PLACEHOLDER, JSON.stringify(options.device))
+      : generated;
   const evaluate: (fake: FakePage) => void = runInThisContext(
     `(function (globalThis) {\n${script}\n})`
   );
@@ -221,27 +254,91 @@ describe("shellPageScript — the page contract v1", () => {
     expect(callsOf(ipc, "log")).toHaveLength(1);
   });
 
-  it("device and display.maxHz stay null until info answers, then fill (bug: the log header reads no device)", async () => {
-    const info = Promise.withResolvers<unknown>();
-    const { shell } = installPage("store", { invoke: answers({ info: () => info.promise }) });
+  it("the first read of device is the Rust value, before any info answer, and frozen (bug: device only after the async ready, so analytics at start reads nothing)", () => {
+    const pending = answers({ info: () => new Promise(() => {}) });
+    const { shell } = installPage("store", { invoke: pending, device: A26 });
 
-    expect(shell.device).toBeNull();
+    expect(shell.device).toEqual(A26);
+    expect(Object.isFrozen(shell.device)).toBe(true);
     expect(shell.display.maxHz).toBeNull();
-
-    info.resolve({ device: { model: "SM-A266B", manufacturer: "samsung", sdk: 35 }, maxHz: 120 });
-    await shell.ready;
-
-    expect(shell.device).toEqual({ model: "SM-A266B", manufacturer: "samsung", sdk: 35 });
-    expect(shell.display.maxHz).toBe(120);
   });
 
-  it("ready resolves when info fails, leaving null (bug: the engine's log header waits forever)", async () => {
+  it("an info answer feeds maxHz but never overwrites a Rust field (bug: the Kotlin model beats the Rust one, or maxHz is lost)", async () => {
+    const { shell } = installPage("store", {
+      device: A26,
+      invoke: answers({
+        info: async () => ({
+          device: { model: "Pixel 9", manufacturer: "google", sdk: 35 },
+          maxHz: 120
+        })
+      })
+    });
+    const before = shell.device;
+
+    await shell.ready;
+
+    expect(shell.device).toEqual(A26);
+    expect(shell.display.maxHz).toBe(120);
+    // Nothing to fill: the same frozen object, not a copy.
+    expect(shell.device).toBe(before);
+  });
+
+  it("info fills only the Rust fields that are null, and never ramGb (bug: a Rust read that failed leaves no model although the shell knows it)", async () => {
+    const { shell } = installPage("store", {
+      device: { model: null, manufacturer: "samsung", sdk: 36, ramGb: null },
+      invoke: answers({
+        info: async () => ({
+          device: { model: "SM-A266B", manufacturer: "other", sdk: 35, ramGb: 8 },
+          maxHz: 90
+        })
+      })
+    });
+    expect(shell.device.model).toBeNull();
+
+    await shell.ready;
+
+    expect(shell.device).toEqual({
+      model: "SM-A266B",
+      manufacturer: "samsung",
+      sdk: 36,
+      ramGb: null
+    });
+    expect(Object.isFrozen(shell.device)).toBe(true);
+    expect(shell.display.maxHz).toBe(90);
+  });
+
+  it("ready resolves when info fails and the Rust device stays (bug: the engine's log header waits forever)", async () => {
     const failing = answers({ info: () => Promise.reject(new Error("no shell")) });
-    const { shell } = installPage("store", { invoke: failing });
+    const { shell } = installPage("store", { invoke: failing, device: A26 });
 
     await expect(shell.ready).resolves.toBeUndefined();
-    expect(shell.device).toBeNull();
+    expect(shell.device).toEqual(A26);
     expect(shell.display.maxHz).toBeNull();
+  });
+
+  it("an unreplaced placeholder gives the all-null device, never null (bug: readers crash on null.model)", () => {
+    const pending = answers({ info: () => new Promise(() => {}) });
+
+    expect(installPage("store", { invoke: pending }).shell.device).toEqual(NO_DEVICE);
+  });
+
+  it.each([
+    ["ramGb 0", { ...A26, ramGb: 0 }, { ...A26, ramGb: null }],
+    ["ramGb 5.5", { ...A26, ramGb: 5.5 }, { ...A26, ramGb: null }],
+    ["ramGb -2", { ...A26, ramGb: -2 }, { ...A26, ramGb: null }],
+    ["sdk 'x'", { ...A26, sdk: "x" }, { ...A26, sdk: null }],
+    ["sdk 0", { ...A26, sdk: 0 }, { ...A26, sdk: null }],
+    ["an empty model", { ...A26, model: "" }, { ...A26, model: null }],
+    ["a blank manufacturer", { ...A26, manufacturer: "  " }, { ...A26, manufacturer: null }],
+    ["a model that is a number", { ...A26, model: 5 }, { ...A26, model: null }],
+    ["a model with spaces around it", { ...A26, model: " SM-A266B " }, A26],
+    ["a device that is 7", 7, NO_DEVICE],
+    ["a device that is an array", [], NO_DEVICE]
+  ])("normalizes %s (bug: garbage reaches analytics)", (_label, raw, expected) => {
+    const pending = answers({ info: () => new Promise(() => {}) });
+
+    expect(installPage("store", { invoke: pending, device: raw }).shell.device).toEqual(expected);
+    expect(installPage("store", { input: IOS_INPUT, device: raw }).shell.device).toEqual(expected);
   });
 
   it("share exists only in the debug profile (bug: a share sheet reachable in a store app)", () => {
@@ -371,5 +468,47 @@ describe("shellPageScript — __MOKU_NATIVE__.purchases", () => {
       type: "moku-native:purchase",
       detail: { store: "crystals.100", transactionId: "token-1" }
     });
+  });
+});
+
+describe.each([
+  "debug",
+  "dev",
+  "store"
+] as const)("shellPageScript — the iOS minimal contract (%s)", profile => {
+  const install = (options: Parameters<typeof installPage>[1] = {}) =>
+    installPage(profile, { input: IOS_INPUT, device: A26, ...options });
+
+  it("exposes exactly version, platform, build, device and ready (bug: display on iOS makes the engine's time plugin treat it as a full shell and warn forever; share in debug reaches no Kotlin)", () => {
+    const { shell } = install();
+
+    expect(Object.keys(shell)).toEqual(["version", "platform", "build", "device", "ready"]);
+    expect(shell).toMatchObject({
+      version: 1,
+      platform: "ios",
+      build: { profile: profile === "debug" ? "debug" : "release" }
+    });
+    expect(shell.device).toEqual(A26);
+    expect(Object.isFrozen(shell.device)).toBe(true);
+    expect(Object.isFrozen(shell)).toBe(true);
+  });
+
+  it("ready is already resolved and no IPC happens, not even from console calls (bug: calls to a Kotlin side iOS does not have)", async () => {
+    const { page, shell, ipc, original } = install();
+
+    await expect(shell.ready).resolves.toBeUndefined();
+    page.console.log("hello");
+    await settle();
+
+    expect(page.console.log).toBe(original.log);
+    expect(ipc).not.toHaveBeenCalled();
+    expect(page.__MOKU_NATIVE_PUSH__).toBeUndefined();
+  });
+
+  it("runs without __TAURI_INTERNALS__ and a second run is a no-op (bug: the script throws before the page starts, or redefines the contract)", () => {
+    const { page, shell } = install({ ipc: false, times: 2 });
+
+    expect(page.__MOKU_NATIVE__).toBe(shell);
+    expect(shell.device).toEqual(A26);
   });
 });

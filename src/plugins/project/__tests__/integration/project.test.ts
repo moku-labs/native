@@ -533,6 +533,34 @@ describe("complex tier: project plugin (integration)", () => {
       );
     });
 
+    it("generate ios with shell writes the same crate tree, links it in lib.rs and grants moku-shell:default (bug: iOS gets no device read, or a crate tree without the android module build.rs points at)", async () => {
+      const app = createAndroidApp([{ name: "store" }, { name: "shell" }]);
+
+      await app.project.generate({ target: "ios" });
+
+      const crate = path.join(projectDir, "plugins", "moku-shell");
+      for (const file of [
+        "Cargo.toml",
+        "build.rs",
+        "src/lib.rs",
+        "src/page.js",
+        "permissions/default.toml",
+        "android/build.gradle.kts",
+        "android/src/main/java/app/moku/shell/MokuShellPlugin.kt"
+      ]) {
+        expect(existsSync(path.join(crate, file)), file).toBe(true);
+      }
+      expect(await readFile(path.join(crate, "src", "page.js"), "utf8")).toContain(
+        'var PLATFORM = "ios";'
+      );
+      expect(await generated("src", "lib.rs")).toContain(
+        ".plugin(tauri_plugin_moku_shell::init())"
+      );
+      expect(JSON.parse(await generated("capabilities", "default.json")).permissions).toContain(
+        "moku-shell:default"
+      );
+    });
+
     it("generate android with purchases writes both crates and a page that carries the purchases member (bug: api.ts never generates the purchases crate, cargo fails on a missing path)", async () => {
       const app = createAndroidApp([{ name: "purchases" }]);
 

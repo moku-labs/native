@@ -318,12 +318,17 @@ const names = (...args: Parameters<typeof resolveConfiguredCapabilities>) =>
   resolveConfiguredCapabilities(...args).map(capability => capability.name);
 
 describe("resolveConfiguredCapabilities", () => {
-  it("composes shell for android when config.system names it, never for ios or macos", () => {
+  it("composes shell for android and ios when config.system names it, never for macos (bug: iOS keeps no device read, the engine finds no model or RAM)", () => {
     const global = composing([{ name: "shell" }]);
 
     expect(names(global, "android")).toEqual(["shell"]);
-    expect(names(global, "ios")).toEqual([]);
+    expect(names(global, "ios")).toEqual(["shell"]);
     expect(names(global, "macos")).toEqual([]);
+  });
+
+  it("the debug profile on ios still adds no shell on its own (bug: console forwarding and a page contract no iOS shell can serve)", () => {
+    expect(names(composing([{ name: "store" }]), "ios", "debug")).toEqual(["store"]);
+    expect(names(composing([{ name: "shell" }]), "ios", "debug")).toEqual(["shell"]);
   });
 
   it("capabilities.shell without a system entry composes nothing (bug: two opt-in paths drifting apart)", () => {

@@ -25,8 +25,8 @@ the app's languages; see [The app's languages](#the-apps-languages).
 
 Two additions reach past packaging. The `shell` capability generates a small Tauri plugin
 crate, `tauri-plugin-moku-shell`, that installs the page contract
-[`globalThis.__MOKU_NATIVE__` v1](#page-contract-v1) (display rate, thermal state, safe-area
-insets, device info); the `purchases` capability adds a second crate,
+[`globalThis.__MOKU_NATIVE__` v1](#page-contract-v1) (Android: display rate, thermal state,
+safe-area insets, device; iOS: the device alone, read in Rust); the `purchases` capability adds a second crate,
 `tauri-plugin-moku-purchases` (Play Billing 8, Android), behind its `purchases` member. And the [build profiles](#build-profiles) shape the test builds: `debug`
 patches the Android tree for an on-device build that installs next to the store app, and opens
 an iOS build to the editor and Safari Web Inspector; `dev` is the store build a tester installs.
@@ -106,7 +106,7 @@ namespaced API slice does.
 | `src-tauri/Entitlements.plist` | `generators/entitlements.ts` | App Store sandbox, only for `signing.apple.appStore` macOS builds with no consumer plist |
 | `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `CFBundleDevelopmentRegion` (the first tag) and `CFBundleLocalizations` from `app.localizations`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
 | `placeholder-icon.png` | `icon.ts` | embedded 1024x1024 PNG, written only when `app.icon` is unset |
-| `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`) |
+| `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`). The tree is the same for iOS (`android/**` is written there too and ignored off Android; `Cargo.toml` carries `libc` for the device read, `src/lib.rs` has `#[cfg(test)]` tests of its pure helpers that `cargo test` runs on the host) |
 | `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed (android): the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and its Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
 | `plugins/notification/**` | `generators/notification/*.ts` | only when `notification` is composed, on every target: the vendored `tauri-plugin-notification` crate (Rust, Kotlin, Swift, `build.rs`, the permission files, both licences), embedded from `vendor/` |
 | `plugins/notification/android/src/main/res/drawable-nodpi/moku_notification_icon.png` | `api.ts` with `notification-icon.ts` | android only, with `notification` composed: the Android small icon, written as bytes (the generators are string-only), from `capabilities.notification.icon` or the app icon source |
@@ -671,7 +671,8 @@ work on whole lines, so a name with `'`, `&` or `--` round-trips.
 
 **iOS.** A debug build reaches the editor on the local network and takes Safari Web Inspector.
 All three lines apply to `ios` in the `debug` profile only; the Android output does not change,
-and the shell stays out of iOS (Decision D6). As on Android, this plugin renames nothing.
+and the shell is not implied on iOS (Decision D3: console forwarding is Android). Naming it in
+`system` still gives iOS the device read. As on Android, this plugin renames nothing.
 
 | What | Debug profile |
 |---|---|
@@ -707,16 +708,47 @@ still unverified (research Q1); the first real build of an existing tree answers
 
 The shell's init script runs before page scripts, in the main frame (Tauri 2.12 injects
 plugin init scripts there only; an iframe may lack `__TAURI_INTERNALS__` anyway), and installs
-a frozen `globalThis.__MOKU_NATIVE__`. A browser, iOS (shell deferred) or an app without the shell has
-none, and an engine that finds none keeps its old behaviour. A second run in the same frame is
-a no-op. IPC goes through `window.__TAURI_INTERNALS__.invoke`, present in every Tauri page.
+a frozen `globalThis.__MOKU_NATIVE__`. A browser or an app without the shell has none, and an
+engine that finds none keeps its old behaviour. A second run in the same frame is a no-op.
+Android IPC goes through `window.__TAURI_INTERNALS__.invoke`, present in every Tauri page; iOS
+makes no IPC call at all.
+
+**The device.** `device` is a frozen `{ model, manufacturer, sdk, ramGb }` from the first page
+script on, never `null`; a field is `null` when it could not be read. The crate's Rust reads it
+once at `init()`, before the webview exists, and bakes it into the script (the placeholder
+`/*@moku-device@*/null` in `page.js` is replaced by the device JSON; unreplaced it stays `null`
+and the page shows the all-null device). Every field is normalized on the page: `model` and
+`manufacturer` are a non-empty trimmed string or `null`, `sdk` and `ramGb` a positive integer or
+`null`.
+
+| Field | Android | iOS |
+|---|---|---|
+| `model` | system property `ro.product.model` (= `Build.MODEL`) | `uname().machine`, e.g. `"iPhone15,2"`; a Simulator reports its Mac's, `"arm64"` |
+| `manufacturer` | `ro.product.manufacturer` | `"Apple"` |
+| `sdk` | `ro.build.version.sdk` | `null` |
+| `ramGb` | physical pages × page size | `sysctl hw.memsize` |
+
+`ramGb` is the **installed** size, rounded **up** (`ceil(bytes / 2^30)`): the A26 reads
+5.3 GiB of MemTotal and is a 6 GB phone, so `6`. On Android the `info` answer fills a field the
+Rust read left `null` (never overwriting one, never `ramGb`), so `device` can change once, and
+only then, after `ready`. A page detects the synchronous device with
+`device !== null && "ramGb" in device`: an older shell has `device === null` until `ready` and no
+`ramGb`, and the bare `in` would throw on it. This is the one part of the contract that is not
+additive under `version: 1`: `device` is never `null` on a new shell.
+
+**iOS.** The contract is minimal: a frozen `{ version: 1, platform: "ios", build, device, ready }`
+and nothing else. `ready` is already resolved. There is no `display`, `thermal`, `insets`,
+`share` or `purchases`, no `__MOKU_NATIVE_PUSH__`, no console forwarding and no IPC (the crate
+has no Kotlin side on iOS), so the engine does not take iOS for a full shell.
+
+The rest of this section is the Android contract.
 
 ```ts
 type MokuNative = {
   version: 1;
   platform: "android";
   build: { profile: "debug" | "release"; id: string }; // id "<app.version>+<app.buildNumber ?? 0>", "-debug" in debug
-  device: { model: string; manufacturer: string; sdk: number } | null; // null until `ready`
+  readonly device: { model: string | null; manufacturer: string | null; sdk: number | null; ramGb: number | null }; // frozen, from the first script; never null
   ready: Promise<void>; // resolves when the one `info` call answered, or failed — never rejects
   display: {
     maxHz: number | null; // the panel's top rate at the current resolution, null until `ready`
@@ -792,8 +824,9 @@ in the root's `style` attribute beats every stylesheet rule, so a page that sets
 itself from the insets (the insets plus a gap of its own) keeps its rule. The editor writes the
 same four properties for a device preset in its iframe.
 
-**iOS.** Deferred (Decision D6). WKWebView caps `requestAnimationFrame` at 60 Hz on ProMotion
-with no public API, so a future iOS shell will answer `setFrameRate` with
+**iOS.** Only the Rust part exists (E24: the device and the minimal contract above); the Swift
+side is still deferred (Decision D6). WKWebView caps `requestAnimationFrame` at 60 Hz on
+ProMotion with no public API, so a future full iOS shell will answer `setFrameRate` with
 `{ panelHz: 60, maxHz: 60 }`.
 
 ### WebView origin per platform
@@ -1059,7 +1092,7 @@ reported before anything is generated, not at clean time.
 | `back` | android only | **core permissions only** — no crate, no npm package, no Rust init | `core:app:allow-exit` | high |
 | `haptics` | mobile only (ios/android) | crate + npm package + Rust init | `haptics:allow-impact-feedback`, `haptics:allow-notification-feedback`, `haptics:allow-selection-feedback`, `haptics:allow-vibrate` | high |
 | `opener` | all 5 | crate + npm package + Rust init | `opener:allow-open-url`, `opener:allow-default-urls` | high |
-| `shell` | android only (iOS deferred, D6) | **generated local crate** `tauri-plugin-moku-shell` (`localCrate`, linked by path) + Rust init, no npm package | `moku-shell:default` | medium |
+| `shell` | android (full) and ios (device read and minimal contract only, E24) | **generated local crate** `tauri-plugin-moku-shell` (`localCrate`, linked by path) + Rust init, no npm package | `moku-shell:default` | medium |
 | `purchases` | android only (iOS later) | **generated local crate** `tauri-plugin-moku-purchases` (`localCrate`, Play Billing 8) + Rust init, no npm package | `moku-purchases:default` | medium |
 
 `tray` names five permissions because a tray is not just the tray: the icon goes through
@@ -1096,11 +1129,13 @@ needs no manifest entry: the plugin merges `android.permission.VIBRATE` itself.
 `shell` is composed like every capability, by naming it in `config.system`
 (`system: [{ name: "shell" }]`); `capabilities.shell` is its empty parameter object and
 composes nothing on its own. The one exception is the debug profile, which composes the shell
-on android even unnamed (console forwarding and WebView debugging live there). A row carries
+on android even unnamed (console forwarding and WebView debugging live there; iOS gets the
+shell only when `system` names it). A row carries
 `crate` + `crateRange` or `localCrate`, never both; local crate rows are not all without an
 npm package: `notification` has one (`@tauri-apps/plugin-notification`, `^2`), and doctor's
-npm-vs-crate skew check skips every row without a `crate`. On iOS the row is filtered out
-like any platform-limited row: the page has no `__MOKU_NATIVE__` there.
+npm-vs-crate skew check skips every row without a `crate`. The row composes on android and
+ios, and is filtered out on desktop like any platform-limited row (no `__MOKU_NATIVE__`
+there). On iOS the page gets the minimal contract only; see [Page contract v1](#page-contract-v1).
 
 `purchases` adds in-app purchases on Android: the dependency
 `com.android.billingclient:billing-ktx:8.0.0` (pinned exactly; Play accepts Billing 8 for
