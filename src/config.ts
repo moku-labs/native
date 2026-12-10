@@ -140,9 +140,11 @@ export type CapabilityConfigMap = {
   haptics: Record<string, never>;
   opener: Record<string, never>;
   /**
-   * The page bridge `globalThis.__MOKU_NATIVE__` (Android): display rate, thermal state,
-   * safe-area insets, device info. Composed like every capability, by naming it in
-   * `config.system`; this entry only carries its (empty) parameters and composes nothing alone.
+   * The page bridge `globalThis.__MOKU_NATIVE__` (Android and iOS). Android: display rate,
+   * thermal state, safe-area insets and the device. iOS: the minimal contract, the device
+   * alone (`model`, `manufacturer`, `sdk`, installed `ramGb` rounded up), read in Rust at
+   * start. Composed like every capability, by naming it in `config.system`; this entry only
+   * carries its (empty) parameters and composes nothing alone.
    *
    * @example
    * ```ts

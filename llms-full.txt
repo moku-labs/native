@@ -487,7 +487,7 @@ Generated artifacts (all through write-if-changed):
 | src-tauri/Entitlements.plist | generators/entitlements.ts | App Store sandbox, only for signing.apple.appStore macOS builds with no consumer plist |
 | src-tauri/Info.ios.plist | generators/sidecar.ts | iOS ONLY, ALWAYS written: capability sidecarPlist entries, then ios.infoPlist, then orientationPlist(app.orientation); a later duplicate key wins; string -> <string>, boolean -> <true/>/<false/>, array -> <array>, object -> <dict>, nested as deep as the value goes, XML-escaped. An empty <dict> when nothing contributes a key, because the writer never deletes and Tauri merges this file on every build — a stale portrait lock must be cleared. Other targets: no artifact |
 | placeholder-icon.png | icon.ts | embedded 1024x1024 PNG, written only when app.icon is unset |
-| plugins/moku-shell/** | generators/shell/*.ts | ONLY when `shell` is composed for the target (named in config.system, or implied by the debug profile on android): the tauri-plugin-moku-shell crate (Cargo.toml with `links`, build.rs, src/lib.rs, src/page.js, permissions/default.toml) and its Android module (android/build.gradle.kts, manifest, R8 rules, MokuShellPlugin.kt, the per-profile MokuShellProfile.kt). build.rs and default.toml come from ONE list of six commands (set_frame_rate, thermal, insets, log, share, info), so a granted command always exists |
+| plugins/moku-shell/** | generators/shell/*.ts | ONLY when `shell` is composed for the target (named in config.system on android or ios, or implied by the debug profile on android): the tauri-plugin-moku-shell crate (Cargo.toml with `links`, build.rs, src/lib.rs, src/page.js, permissions/default.toml; Cargo.toml carries libc for the device read and lib.rs a #[cfg(test)] module of its pure helpers) and its Android module (android/build.gradle.kts, manifest, R8 rules, MokuShellPlugin.kt, the per-profile MokuShellProfile.kt). build.rs and default.toml come from ONE list of six commands (set_frame_rate, thermal, insets, log, share, info), so a granted command always exists |
 
 With the shell composed, Cargo.toml gains `tauri-plugin-moku-shell = { path = "../plugins/moku-shell" }`,
 lib.rs gains `.plugin(tauri_plugin_moku_shell::init())`, and the capability file gains
@@ -962,7 +962,7 @@ Capability registry rows (registry.ts):
 | back | CORE PERMISSIONS only — no crate, no npm package, no rust init (onBackButtonPress + exit ship in @tauri-apps/api/app) | android | core:app:allow-exit (NOT in core:app:default; exists since tauri 2.12.0) | high |
 | haptics | tauri-plugin-haptics ^2 + @tauri-apps/plugin-haptics ^2 + tauri_plugin_haptics::init() | ios, android | haptics:allow-impact-feedback, haptics:allow-notification-feedback, haptics:allow-selection-feedback, haptics:allow-vibrate (the plugin ships no default set; it merges android.permission.VIBRATE itself) | high |
 | opener | tauri-plugin-opener ^2 + @tauri-apps/plugin-opener ^2 + tauri_plugin_opener::init() | all five | opener:allow-open-url, opener:allow-default-urls (open_url plus the default url scope: mailto:, tel:, http(s)://; not reveal-item-in-dir; no manifest or Info.plist entry) | high |
-| shell | GENERATED LOCAL CRATE: localCrate { name: "tauri-plugin-moku-shell", directory: "plugins/moku-shell" } linked by path + tauri_plugin_moku_shell::init(); no npm package, no crateRange | android (iOS deferred, Decision D6) | moku-shell:default | medium |
+| shell | GENERATED LOCAL CRATE: localCrate { name: "tauri-plugin-moku-shell", directory: "plugins/moku-shell" } linked by path + tauri_plugin_moku_shell::init(); no npm package, no crateRange | android (full) and ios (device read + minimal contract only, E24; Swift side deferred, Decision D6) | moku-shell:default | medium |
 
 tray lists five permissions on purpose. @moku-labs/system defaults the tray icon to
 defaultWindowIcon() from @tauri-apps/api/app, and core:default does NOT grant that command:
@@ -1007,15 +1007,19 @@ patch is idempotent, and the store profile restores the bytes the tree had befor
 
 Page contract v1 (the shell's init script; generators/shell/page-script.ts). It runs before
 page scripts, in the MAIN FRAME only (Decision D9), and installs a frozen
-globalThis.__MOKU_NATIVE__. A browser, iOS, or an app without the shell has none, and the
-page keeps its fallback. IPC goes through window.__TAURI_INTERNALS__.invoke
+globalThis.__MOKU_NATIVE__. A browser or an app without the shell has none, and the
+page keeps its fallback. Android IPC goes through window.__TAURI_INTERNALS__.invoke
 ("plugin:moku-shell|<command>"). A second run in the same frame is a no-op.
+
+__MOKU_NATIVE__.device is a frozen { model, manufacturer, sdk, ramGb } from the first page script on, never null (a field is null when unreadable): the crate's Rust reads it once at init() and bakes it into page.js in place of the token /*@moku-device@*/null. model is Android ro.product.model or iOS uname().machine (a Simulator reports its Mac's, "arm64"), manufacturer the Android property or "Apple", sdk the Android level (iOS null), ramGb the INSTALLED size rounded UP (ceil(bytes / 2^30), the A26's 5.3 GiB is 6). Android: info fills only fields that are null there, never ramGb. Pages detect it with device !== null && "ramGb" in device (an older shell has device === null until ready). iOS gets the minimal contract only, a frozen { version: 1, platform: "ios", build, device, ready } with ready already resolved: no display, thermal, insets, share, purchases, no __MOKU_NATIVE_PUSH__, no console forwarding, no IPC (no Kotlin side).
+
+The type below is the Android contract.
 
 type MokuNative = {
   version: 1;
   platform: "android";
   build: { profile: "debug" | "release"; id: string }; // id "<app.version>+<app.buildNumber ?? 0>", "-debug" appended in debug
-  device: { model: string; manufacturer: string; sdk: number } | null; // null until `ready`
+  readonly device: { model: string | null; manufacturer: string | null; sdk: number | null; ramGb: number | null }; // frozen, from the first script, never null
   ready: Promise<void>; // resolves when the one `info` call answered, or failed — never rejects
   display: {
     maxHz: number | null; // the panel's top rate at the current resolution, null until `ready`

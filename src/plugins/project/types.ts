@@ -448,7 +448,8 @@ export type Api = {
    * that also rejects a tree which linked the crates.io plugin of the same name. A tree
    * initialised before the crate was added fails here instead of failing every
    * `__MOKU_NATIVE__` call at runtime or running unpatched Kotlin. A target or profile
-   * without a local crate is a no-op.
+   * without a local crate is a no-op. Android only; a no-op on iOS, which has no `gen/android`
+   * tree to read.
    *
    * @param opts - The check options.
    * @param opts.target - The mobile platform that was compiled.

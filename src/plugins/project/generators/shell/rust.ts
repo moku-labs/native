@@ -1,9 +1,13 @@
 /**
  * @file project plugin generator — the shell crate's Rust side: `Cargo.toml`, `build.rs`,
- * `src/lib.rs` and `permissions/default.toml`.
+ * `src/lib.rs` and `permissions/default.toml`. On Android the crate forwards to a Kotlin
+ * plugin; on iOS it has only this Rust part, which reads the device once at `init()`.
  */
 import { TAURI_VERSION_REQ } from "../cargo";
 import type { Artifact } from "../types";
+import { DEVICE_RS, TESTS_RS } from "./device-rs";
+
+export { SHELL_DEVICE_PLACEHOLDER } from "./device-rs";
 
 /**
  * The shell's six commands, as the page invokes them (`plugin:moku-shell|<command>`). One
@@ -125,6 +129,8 @@ const CARGO_TOML = [
   `tauri = { version = "${TAURI_VERSION_REQ}" }`,
   'serde = "1"',
   'serde_json = "1"',
+  // The device read at init(): uname and sysctlbyname on iOS, system properties and sysconf on Android.
+  'libc = "0.2"',
   "",
   "[build-dependencies]",
   'tauri-plugin = { version = "2", features = ["build"] }',
@@ -137,7 +143,7 @@ const BUILD_RS = [
   `const COMMANDS: &[&str] = &[${quotedCommands(command => command)}];`,
   "",
   "fn main() {",
-  "  // No ios_path while the iOS shell is deferred (Decision D6).",
+  "  // iOS has no native side: only the Rust part, which reads the device. No ios_path.",
   '  tauri_plugin::Builder::new(COMMANDS).android_path("android").build();',
   "}",
   ""
@@ -152,7 +158,7 @@ const DEFAULT_TOML = [
   ""
 ].join("\n");
 
-/** `src/lib.rs`: the plugin — page script, Kotlin registration, six forwarding commands. */
+/** `src/lib.rs`: the plugin — device read, page script, Kotlin registration, six forwarding commands. */
 const LIB_RS = [
   `// ${SHELL_GENERATED_NOTICE}`,
   "use serde_json::Value;",
@@ -166,8 +172,10 @@ const LIB_RS = [
   "",
   "/// The page contract `globalThis.__MOKU_NATIVE__` v1, run before page scripts in the main frame",
   "/// (Tauri 2.12 injects plugin init scripts there only; an iframe may lack __TAURI_INTERNALS__).",
+  "/// It carries the device placeholder once; `init()` puts the device read there.",
   'const PAGE_SCRIPT: &str = include_str!("page.js");',
   "",
+  DEVICE_RS,
   "/// The Kotlin side of the shell, registered at setup.",
   '#[cfg(target_os = "android")]',
   "struct MokuShell<R: Runtime>(PluginHandle<R>);",
@@ -182,17 +190,17 @@ const LIB_RS = [
   "    .map_err(|error| error.to_string())",
   "}",
   "",
-  "/// Off Android there is no shell to answer.",
+  "/// Off Android there is no Kotlin side to answer (iOS has this Rust part only, and its page never calls it).",
   '#[cfg(not(target_os = "android"))]',
   "fn forward<R: Runtime>(_app: &AppHandle<R>, command: &str, _args: Value) -> Result<Value, String> {",
   '  Err(format!("moku-shell: {command} needs the Android shell"))',
   "}",
   "",
   ...SHELL_COMMANDS.flatMap(command => [rustCommand(command), ""]),
-  "/// The moku shell: the page contract script, the Kotlin plugin and its commands.",
+  "/// The moku shell: the page contract script with the device in it, the Kotlin plugin and its commands.",
   "pub fn init<R: Runtime>() -> TauriPlugin<R> {",
   '  Builder::new("moku-shell")',
-  "    .js_init_script(PAGE_SCRIPT.to_string())",
+  "    .js_init_script(page_script(&read_device()))",
   `    .invoke_handler(tauri::generate_handler![${SHELL_COMMANDS.join(", ")}])`,
   "    .setup(|_app, _api| {",
   '      #[cfg(target_os = "android")]',
@@ -204,7 +212,8 @@ const LIB_RS = [
   "    })",
   "    .build()",
   "}",
-  ""
+  "",
+  TESTS_RS
 ].join("\n");
 
 /**

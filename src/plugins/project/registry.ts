@@ -19,10 +19,12 @@ import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types
  * `confidence: "low"` flags that divergence.
  * `back` is core permissions alone: its whole API ships in `@tauri-apps/api/app`.
  * `shell` is the plugin crate this framework generates itself (`generators/shell`), linked
- * by path; its `confidence: "medium"` flags that it is verified on one device only.
- * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), also
- * Android only and `"medium"`: its page side lives in the shell's page script, so composing
- * it on android composes the shell too.
+ * by path, on Android and iOS: Android has the Kotlin side and the full page contract, iOS only
+ * the Rust part (the device read and the minimal contract). Its `confidence: "medium"` flags
+ * that it is verified on one device per platform only.
+ * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), Android
+ * only (no StoreKit side yet; an iOS build skips the row) and `"medium"`: its page side lives
+ * in the shell's page script, so composing it on android composes the shell too.
  */
 const REGISTRY: readonly RegistryRow[] = [
   {
@@ -152,9 +154,9 @@ const REGISTRY: readonly RegistryRow[] = [
     rustInit: "tauri_plugin_moku_shell::init()",
     cargoFeatures: [],
     permissions: ["moku-shell:default"],
-    // Android only while the iOS shell is deferred (Decision D6): on iOS the row is filtered
-    // out like any platform-limited row, and the page has no `__MOKU_NATIVE__`.
-    platforms: ["android"],
+    // Android has the whole shell. iOS has the Rust part only (E24; the Swift side is still
+    // deferred, Decision D6): the device read and the minimal page contract. Not on desktop.
+    platforms: ["android", "ios"],
     confidence: "medium"
   },
   {
@@ -297,7 +299,7 @@ export function resolve<K extends keyof CapabilityConfigMap>(
  * data-driven from this one pass). Naming a capability in `config.system` is the ONE way to
  * compose it — `config.capabilities` only carries parameters. Two rows compose `shell` even
  * unnamed: the debug profile on android, because console forwarding and WebView debugging
- * live there (Decision D3), and `purchases` (android, any profile), because
+ * live there (Decision D3: Android only, iOS has no console bridge), and `purchases` (android, any profile), because
  * `__MOKU_NATIVE__.purchases` lives in the shell's page script.
  *
  * @param global - Frozen global framework config.
