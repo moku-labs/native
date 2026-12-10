@@ -7,7 +7,8 @@
  */
 import type { BuildProfile } from "../../../../config";
 import type { GeneratorInput } from "../types";
-import { SHELL_DEVICE_PLACEHOLDER, SHELL_GENERATED_NOTICE } from "./rust";
+import { SHELL_DEVICE_PLACEHOLDER } from "./device-rs";
+import { SHELL_GENERATED_NOTICE } from "./rust";
 
 /** The version the build id falls back to — the same default Cargo.toml and tauri.conf.json use. */
 const DEFAULT_VERSION = "0.1.0";

@@ -172,6 +172,16 @@ describe("shell linkage", () => {
     });
   });
 
+  it("is a no-op on ios even with shell and notification composed (bug: an iOS caller gets a gen/android error)", async () => {
+    await expect(
+      checkShellLinked({
+        global: composing([{ name: "shell" }, { name: "notification" }]),
+        target: "ios",
+        profile: "store"
+      })
+    ).resolves.toBeUndefined();
+  });
+
   it("is a no-op for a store build that does not compose shell", async () => {
     await expect(
       checkShellLinked({

@@ -22,9 +22,9 @@ import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types
  * by path, on Android and iOS: Android has the Kotlin side and the full page contract, iOS only
  * the Rust part (the device read and the minimal contract). Its `confidence: "medium"` flags
  * that it is verified on one device per platform only.
- * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), also
- * Android only and `"medium"`: its page side lives in the shell's page script, so composing
- * it on android composes the shell too.
+ * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), Android
+ * only (no StoreKit side yet; an iOS build skips the row) and `"medium"`: its page side lives
+ * in the shell's page script, so composing it on android composes the shell too.
  */
 const REGISTRY: readonly RegistryRow[] = [
   {

@@ -533,7 +533,7 @@ describe("complex tier: project plugin (integration)", () => {
       );
     });
 
-    it("generate ios with shell writes the same crate tree, links it in lib.rs and grants moku-shell:default (bug: iOS gets no device read, or a crate tree without the android module build.rs points at)", async () => {
+    it("generate ios with shell writes the crate tree and its grant (bug: iOS gets no device read)", async () => {
       const app = createAndroidApp([{ name: "store" }, { name: "shell" }]);
 
       await app.project.generate({ target: "ios" });

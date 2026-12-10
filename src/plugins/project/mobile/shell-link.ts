@@ -116,6 +116,7 @@ export async function assertShellLinked(options: {
  * Runs {@link assertShellLinked} over every composed row with a local crate for this target
  * and profile — the shell (named, or implied by the debug profile or by `purchases` on
  * android), `purchases` and `notification` — and does nothing when none is composed.
+ * Android only; a no-op on iOS, which has no `gen/android` tree to read.
  *
  * @param options - The check options.
  * @param options.global - Frozen global config (`system`, `projectDir`).
@@ -129,6 +130,8 @@ export async function checkShellLinked(options: {
   target: MobileTarget;
   profile: BuildProfile;
 }): Promise<void> {
+  if (options.target !== "android") return;
+
   const crates = resolveConfiguredCapabilities(
     options.global,
     options.target,
