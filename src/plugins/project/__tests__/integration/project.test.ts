@@ -135,7 +135,8 @@ describe("complex tier: project plugin (integration)", () => {
 
   /**
    * The fixtures under `fixtures/` were captured from this app BEFORE the shell existed;
-   * the Cargo one has since gained the `[profile.release]` table every app gets.
+   * the Cargo one has since gained the `[profile.release]` table every app gets, with the
+   * Android `strip = "debuginfo"` that keeps the symbol table for Play.
    */
   const createAndroidApp = (system: ReadonlyArray<{ name: string }>) => {
     const framework = createCore(coreConfig, { plugins: [projectPlugin] });

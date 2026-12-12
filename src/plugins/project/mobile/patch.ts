@@ -2,7 +2,7 @@
  * @file project plugin — the post-init mobile patch pass: it decides WHICH patches a
  * platform needs and in which order. The patches themselves live next door, in
  * `profile.ts` (the Android build-profile patches), `signing.ts` (the Android
- * release-signing block), `manifest.ts` (the Android main activity's attributes, such as
+ * release-signing block), `symbols.ts` (the Android native debug symbols block), `manifest.ts` (the Android main activity's attributes, such as
  * the orientation lock), `system-bars.ts` (the Android status bar icon style from
  * `app.backgroundColor`), `window-background.ts` (the Android window and icon-splash
  * background from the same colour), `launch-still.ts` (the Android launch still from
@@ -36,6 +36,7 @@ import { patchAndroidManifest } from "./manifest";
 import { patchAndroidProfile } from "./profile";
 import { patchRunner } from "./runner";
 import { assertDebugKeystore, patchAndroidSigning } from "./signing";
+import { patchAndroidSymbols } from "./symbols";
 import { patchAndroidSystemBars } from "./system-bars";
 import { patchAndroidWindowBackground } from "./window-background";
 import { patchXcodeSettings } from "./xcode-settings";
@@ -130,7 +131,7 @@ async function patchIos(options: {
 
 /**
  * The Android half of {@link patchMobile}: the build-profile patches, the release signing
- * block, the main activity's manifest attributes, the status bar style, the window
+ * block, the native debug symbols block, the main activity's manifest attributes, the status bar style, the window
  * background, the launch still, the locale config, then the runner command when the caller
  * supplies a runner.
  *
@@ -188,6 +189,7 @@ async function patchAndroid(options: {
     options.signing.android ?? {},
     debugKeystore
   );
+  const symbolsResult = await patchAndroidSymbols(projectDirectory, genDirectory);
   const manifestResult = await patchAndroidManifest(
     projectDirectory,
     genDirectory,
@@ -219,6 +221,7 @@ async function patchAndroid(options: {
   const androidResults = [
     profileResult,
     signingResult,
+    symbolsResult,
     manifestResult,
     systemBarsResult,
     windowResult,
@@ -238,7 +241,7 @@ async function patchAndroid(options: {
 /**
  * Deterministic, idempotent post-init patch pass over an existing complete gen/ tree.
  * Android gets, in this order, its build-profile patches, its release signing block, the
- * main activity's manifest attributes, the system bar style in MainActivity.kt, the window
+ * native debug symbols block (Play's crash stacks), the main activity's manifest attributes, the system bar style in MainActivity.kt, the window
  * and icon-splash background in the app theme, the launch still (`app.launch`: a
  * translucent start, `MokuLaunch.kt` and two MainActivity.kt hooks), the locale config of
  * `app.localizations`, then the runner command. The profile
