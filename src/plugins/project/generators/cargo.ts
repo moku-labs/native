@@ -33,16 +33,35 @@ const IOS_ONLY_DEPENDENCIES = [`[target.'cfg(target_os = "ios")'.dependencies]`,
 /**
  * The release profile, for every target and every build profile: the debug build is a
  * release build too, so what a phone measures is what the store ships. It trades compile
- * time for a smaller library, and `panic = "abort"` drops the unwinding tables.
+ * time for a smaller library, and `panic = "abort"` drops the unwinding tables. The `strip`
+ * line closes it and differs by target: see {@link stripLine}.
  */
 const RELEASE_PROFILE = [
   "[profile.release]",
   "codegen-units = 1",
   "lto = true",
   'opt-level = "s"',
-  'panic = "abort"',
-  "strip = true"
+  'panic = "abort"'
 ];
+
+/**
+ * The `strip` line of the release profile. Android keeps the symbol table and drops only
+ * the debug info: Gradle copies that table into the `.aab` for the crash stacks of Play's
+ * Android vitals and strips the `.so` it packs, so the download does not grow (the Gradle
+ * side is `mobile/symbols.ts`). Every other target strips everything here, as before:
+ * nothing downstream of Cargo extracts symbols there.
+ *
+ * @param target - The build target.
+ * @returns The TOML line.
+ * @example
+ * ```ts
+ * stripLine("android"); // 'strip = "debuginfo"'
+ * stripLine("ios"); // "strip = true"
+ * ```
+ */
+function stripLine(target: GeneratorInput["target"]): string {
+  return target === "android" ? 'strip = "debuginfo"' : "strip = true";
+}
 
 /**
  * The `tauri` feature an iOS debug build adds. The debug build is a release build, and a
@@ -121,7 +140,8 @@ function dependencyLine(capability: ResolvedCapability): string | undefined {
  * the tray API is not compiled in at all), plus one dependency line per resolved
  * capability that ships a crate: pinned for a published one, by path for the generated
  * shell crate. Feature-only and permission-only rows contribute no dependency line. An iOS
- * debug build adds `devtools` to those features. The `[profile.release]` table follows, and
+ * debug build adds `devtools` to those features. The `[profile.release]` table follows (Android
+ * keeps the symbol table there, every other target strips it), and
  * the iOS-only `objc2` table closes the file on every target.
  *
  * @param input - Frozen global config + capabilities resolved for the target.
@@ -164,6 +184,7 @@ export function generateCargo(input: GeneratorInput): Artifact[] {
     ...pinnedDeps,
     "",
     ...RELEASE_PROFILE,
+    stripLine(input.target),
     "",
     ...IOS_ONLY_DEPENDENCIES,
     ""

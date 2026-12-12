@@ -9,14 +9,13 @@ const IOS_TARGET_TABLE = [`[target.'cfg(target_os = "ios")'.dependencies]`, 'obj
   "\n"
 );
 
-/** The size profile every generated Cargo.toml carries, ahead of the iOS-only table. */
+/** The size profile every generated Cargo.toml carries, up to its per-target `strip` line. */
 const RELEASE_PROFILE = [
   "[profile.release]",
   "codegen-units = 1",
   "lto = true",
   'opt-level = "s"',
-  'panic = "abort"',
-  "strip = true"
+  'panic = "abort"'
 ].join("\n");
 
 /** The generated Cargo.toml for an explicit capability composition. */
@@ -169,6 +168,7 @@ describe("generateCargo", () => {
         'tauri-plugin-store = "^2"',
         "",
         RELEASE_PROFILE,
+        "strip = true",
         "",
         IOS_TARGET_TABLE,
         ""
@@ -181,12 +181,20 @@ describe("generateCargo", () => {
     ["windows", "store"],
     ["linux", "store"],
     ["ios", "store"],
-    ["android", "store"],
-    ["android", "debug"]
-  ] as const)("carries the size profile on %s in the %s profile (bug: a 40 MB library in the store)", (target, profile) => {
+    ["ios", "debug"]
+  ] as const)("carries the size profile and strips everything on %s in the %s profile (bug: a 40 MB library in the store)", (target, profile) => {
     const [artifact] = generateCargo(generatorInputFor(target, profile));
 
-    expect(artifact?.content).toContain(`\n\n${RELEASE_PROFILE}\n\n`);
+    expect(artifact?.content).toContain(`\n\n${RELEASE_PROFILE}\nstrip = true\n\n`);
+  });
+
+  it.each([
+    "store",
+    "debug"
+  ] as const)("keeps the symbol table on android in the %s profile, dropping only the debug info (bug: Play gets native code without debug symbols)", profile => {
+    const [artifact] = generateCargo(generatorInputFor("android", profile));
+
+    expect(artifact?.content).toContain(`\n\n${RELEASE_PROFILE}\nstrip = "debuginfo"\n\n`);
   });
 
   describe("the devtools feature", () => {

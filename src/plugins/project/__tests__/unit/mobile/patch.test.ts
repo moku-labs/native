@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { patchMobile } from "../../../mobile/patch";
 import { applySigningBlock } from "../../../mobile/signing";
+import { applySymbolsBlock } from "../../../mobile/symbols";
 import { orientationManifest } from "../../../orientation";
 import type { ResolvedLaunch } from "../../../types";
 import {
@@ -276,7 +277,9 @@ describe("patchMobile", () => {
     const first = await patchMobile(dir, { target: "android" }, { android: SIGNING });
     expect(first.patched).toEqual([gradlePath]);
     expect(existsSync(path.join(genDir, "keystore.properties"))).toBe(false);
-    expect(await readFile(gradlePath, "utf8")).toBe(`plugins {}\n\n${SIGNING_BLOCK}\n`);
+    expect(await readFile(gradlePath, "utf8")).toBe(
+      applySymbolsBlock(`plugins {}\n\n${SIGNING_BLOCK}\n`)
+    );
 
     const second = await patchMobile(dir, { target: "android" }, { android: SIGNING });
     expect(second.patched).toEqual([]);
@@ -292,7 +295,7 @@ describe("patchMobile", () => {
 
     const result = await patchMobile(dir, { target: "android" }, {});
 
-    expect(await readFile(gradlePath, "utf8")).toBe("plugins {}\n");
+    expect(await readFile(gradlePath, "utf8")).toBe(applySymbolsBlock("plugins {}\n"));
     expect(existsSync(keystorePropertiesPath)).toBe(false);
     expect(result.patched).toContain(keystorePropertiesPath);
   });
@@ -417,8 +420,8 @@ describe("patchMobile", () => {
     );
 
     expect(result).toEqual({
-      patched: [manifestPath],
-      unchanged: [path.join(genDir, "app", "build.gradle.kts")]
+      patched: [path.join(genDir, "app", "build.gradle.kts"), manifestPath],
+      unchanged: []
     });
     expect(await readFile(manifestPath, "utf8")).toContain(
       screenOrientationLine("sensorLandscape")
@@ -473,8 +476,8 @@ describe("patchMobile", () => {
     );
 
     expect(result).toEqual({
-      patched: [manifestPath, activityPath, colourPath, themesPath, taskPath],
-      unchanged: [gradlePath]
+      patched: [gradlePath, manifestPath, activityPath, colourPath, themesPath, taskPath],
+      unchanged: []
     });
     expect(await readFile(activityPath, "utf8")).toContain("SystemBarStyle.dark(");
     expect(await readFile(themesPath, "utf8")).toContain(

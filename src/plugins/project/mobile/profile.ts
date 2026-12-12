@@ -64,7 +64,7 @@ const NETWORK_RESOURCE = "@xml/network_security_config";
  * lineEnding("a\r\nb\r\n"); // "\r\n"
  * ```
  */
-function lineEnding(text: string): "\r\n" | "\n" {
+export function lineEnding(text: string): "\r\n" | "\n" {
   return text.includes("\r\n") ? "\r\n" : "\n";
 }
 

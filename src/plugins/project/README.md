@@ -77,6 +77,7 @@ namespaced API slice does.
 | `mobile/files.ts` | **the one owner of which generated files a patch may touch** — never anything under `gen/*/build` |
 | `mobile/profile.ts` | the build-profile patches: the Gradle profile block, the debug app name in `strings.xml`, the debug network security config |
 | `mobile/signing.ts` | the Android release-signing block in `app/build.gradle.kts` (the debug keystore in the debug profile) |
+| `mobile/symbols.ts` | the Android native debug symbols block in `app/build.gradle.kts`, in every profile |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
 | `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
@@ -127,7 +128,9 @@ With `purchases`, `Cargo.toml` gains `tauri-plugin-moku-purchases = { path = "..
 `records`, `finish`); `lib.rs` forwards the page's `transactionId` to Kotlin under that same key.
 
 Every generated `Cargo.toml`, on every target and in every profile, carries a release profile
-that trades compile time for a smaller library:
+that trades compile time for a smaller library. Its last line is `strip = true` on every target
+but Android, which gets `strip = "debuginfo"`: Gradle copies the symbol table into the `.aab`
+and strips the `.so` it packs (see [Native debug symbols](#native-debug-symbols)).
 
 ```toml
 [profile.release]
@@ -916,6 +919,52 @@ symlink is refused, never followed:
 [native] Refusing to remove build output outside projectDir: <real path>.
   Remove that link by hand — "<path>" must be a real directory inside <projectDir>.
 ```
+
+## Native debug symbols
+
+`patchMobile({ target: "android" })` maintains a `// MOKU-SYMBOLS-START … // MOKU-SYMBOLS-END`
+block in `gen/android/app/build.gradle.kts`, in every profile (abridged: `mobile/symbols.ts` has the
+exact text):
+
+```kotlin
+android {
+  val mokuNdk = (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))?.takeIf { it.isNotBlank() }
+  if (mokuNdk != null) {
+    ndkPath = mokuNdk
+    // ndkVersion = Pkg.Revision from "$mokuNdk/source.properties"
+  }
+  buildTypes { getByName("release") { ndk { debugSymbolLevel = "FULL" } } }
+}
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    variant.packaging.jniLibs.keepDebugSymbols.set(emptySet<String>())
+  }
+}
+```
+
+With the Rust library's symbol table kept by Cargo (`strip = "debuginfo"`), Gradle writes it
+into the `.aab` under `BUNDLE-METADATA/com.android.tools.build.debugsymbols/`, and Play shows
+function names in the crash and ANR stacks of Android vitals. Gradle strips the packed `.so`
+with `llvm-strip`, so the APKs Play serves are no bigger. The three settings only work
+together:
+
+- **The NDK.** Both steps run the NDK's tools. `ndkPath` names the one `tauri android build`
+  compiled the Rust with, and `ndkVersion` is read from its `source.properties`: Gradle refuses
+  a path whose version differs from its own default (`CXX1100`), and without a usable NDK it
+  packs the `.so` unstripped, with only a warning. A `local.properties` with `ndk.dir` beside
+  `ndkPath` also makes Gradle refuse the build; Tauri writes no such file.
+- **`keepDebugSymbols`.** Tauri's template adds every ABI to it inside its debug build type, but
+  the set is global, so Gradle stripped no `.so` in any build type: the release APKs stayed
+  small only because Cargo stripped everything. The block empties it for the release variants;
+  Tauri's debug build type keeps its symbols.
+- **`FULL`, not `SYMBOL_TABLE`.** `SYMBOL_TABLE` runs `llvm-objcopy --strip-debug`, which keeps
+  `.rodata`, where Tauri embeds the whole frontend: a symbol file as big as the library, per
+  ABI. `FULL` runs `--only-keep-debug`, which keeps `.symtab` and empties the loaded sections.
+  The release library has no DWARF, so `FULL` carries the symbol table only.
+
+Measured on «A Memory Missing» (2026-12-12, arm64 + armv7, 400 MB library each): the `.aab`
+went from 814.00 MB to 814.65 MB (two `.so.dbg` of 3.0 MB and 2.5 MB), and the packed `.so`
+kept its size (arm64 408,236,432 → 408,232,072 bytes).
 
 ## Signing
 

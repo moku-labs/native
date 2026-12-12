@@ -363,8 +363,8 @@ export type Api = {
    * patches (debug: the `.debug` id suffix, the `"<name> (debug)"` label, a cleartext
    * network security config; store and dev: all three reverted to the bytes before), its
    * release signing (the debug keystore under `HOME` ?? `USERPROFILE` in the debug profile), the
-   * main activity's manifest attributes (the orientation lock among them), the status
-   * bar style in MainActivity.kt (light icons on a dark `app.backgroundColor`, dark icons
+   * native debug symbols block (Play's crash stacks, every profile), the main activity's
+   * manifest attributes (the orientation lock among them), the status bar style in MainActivity.kt (light icons on a dark `app.backgroundColor`, dark icons
    * on a light one), the window background, and with `app.launch` the launch still: a
    * translucent start on Android 11+, `MokuLaunch.kt` beside MainActivity.kt drawing the
    * still from the first frame, and `window.__mokuLaunch.ready()` for the page (unset
@@ -398,9 +398,10 @@ export type Api = {
    * // app.orientation is "portrait", app.backgroundColor is "#10161d", app.identifier is
    * // "com.acme.demo", projectDir is the default, and neither is written yet
    * await app.project.patchMobile({ target: "android" });
-   * // { patched: [".moku/tauri/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
+   * // { patched: [".moku/tauri/src-tauri/gen/android/app/build.gradle.kts",
+   * //             ".moku/tauri/src-tauri/gen/android/app/src/main/AndroidManifest.xml",
    * //             ".moku/tauri/src-tauri/gen/android/app/src/main/java/com/acme/demo/MainActivity.kt"],
-   * //   unchanged: [".moku/tauri/src-tauri/gen/android/app/build.gradle.kts"] }
+   * //   unchanged: [] }
    * ```
    */
   patchMobile(opts: PatchMobileOptions): Promise<PatchResult>;
