@@ -927,22 +927,43 @@ block in `gen/android/app/build.gradle.kts`, in every profile:
 
 ```kotlin
 android {
-  (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))
-    ?.takeIf { it.isNotBlank() }
-    ?.let { ndkPath = it }
-  buildTypes { getByName("release") { ndk { debugSymbolLevel = "SYMBOL_TABLE" } } }
+  val mokuNdk = (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))?.takeIf { it.isNotBlank() }
+  if (mokuNdk != null) {
+    ndkPath = mokuNdk
+    // ndkVersion = Pkg.Revision from "$mokuNdk/source.properties"
+  }
+  buildTypes { getByName("release") { ndk { debugSymbolLevel = "FULL" } } }
+}
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    variant.packaging.jniLibs.keepDebugSymbols.set(emptySet<String>())
+  }
 }
 ```
 
 With the Rust library's symbol table kept by Cargo (`strip = "debuginfo"`), Gradle writes it
 into the `.aab` under `BUNDLE-METADATA/com.android.tools.build.debugsymbols/`, and Play shows
 function names in the crash and ANR stacks of Android vitals. Gradle strips the packed `.so`
-with `llvm-strip`, so the APKs Play serves are no bigger. Both steps need an NDK: `ndkPath`
-names the one `tauri android build` compiled the Rust with. Without it Gradle looks for its own
-default NDK version, and when that is not installed it packs the `.so` unstripped, with only a
-warning. A `local.properties` with `ndk.dir` beside `ndkPath` makes Gradle refuse the build;
-Tauri writes no such file. `FULL` would add file and line only with DWARF, which the release
-profile does not compile.
+with `llvm-strip`, so the APKs Play serves are no bigger. The three settings only work
+together:
+
+- **The NDK.** Both steps run the NDK's tools. `ndkPath` names the one `tauri android build`
+  compiled the Rust with, and `ndkVersion` is read from its `source.properties`: Gradle refuses
+  a path whose version differs from its own default (`CXX1100`), and without a usable NDK it
+  packs the `.so` unstripped, with only a warning. A `local.properties` with `ndk.dir` beside
+  `ndkPath` also makes Gradle refuse the build; Tauri writes no such file.
+- **`keepDebugSymbols`.** Tauri's template adds every ABI to it inside its debug build type, but
+  the set is global, so Gradle stripped no `.so` in any build type: the release APKs stayed
+  small only because Cargo stripped everything. The block empties it for the release variants;
+  Tauri's debug build type keeps its symbols.
+- **`FULL`, not `SYMBOL_TABLE`.** `SYMBOL_TABLE` runs `llvm-objcopy --strip-debug`, which keeps
+  `.rodata`, where Tauri embeds the whole frontend: a symbol file as big as the library, per
+  ABI. `FULL` runs `--only-keep-debug`, which keeps `.symtab` and empties the loaded sections.
+  The release library has no DWARF, so `FULL` carries the symbol table only.
+
+Measured on «A Memory Missing» (2026-12-12, arm64 + armv7, 400 MB library each): the `.aab`
+went from 814.00 MB to 814.65 MB (two `.so.dbg` of 3.0 MB and 2.5 MB), and the packed `.so`
+kept its size (arm64 408,236,432 → 408,232,072 bytes).
 
 ## Signing
 

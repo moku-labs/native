@@ -4,8 +4,8 @@
  * makes the Android Gradle plugin copy that table into the `.aab`
  * (`BUNDLE-METADATA/com.android.tools.build.debugsymbols/`), where Play symbolicates the
  * crash and ANR stacks of Android vitals, and strip the `.so` it packs, so the APKs Play
- * serves stay as small as before. Both steps run the NDK's tools, so the block points Gradle
- * at the NDK the Rust was compiled with.
+ * serves stay as small as before. Measured on a 400 MB library (2026-12-12): the packed
+ * `.so` kept its size, the `.aab` grew by 0.65 MB.
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -17,11 +17,20 @@ const SYMBOLS_START = "// MOKU-SYMBOLS-START";
 const SYMBOLS_END = "// MOKU-SYMBOLS-END";
 
 /**
- * Renders the Gradle symbols block. `ndkPath` comes from `NDK_HOME` (what `tauri android`
- * compiles with), else `ANDROID_NDK_HOME` (what doctor checks): without it Gradle looks for
- * its own default NDK version, and when that one is not installed it packs the `.so`
- * unstripped and extracts no symbols. `SYMBOL_TABLE` gives Play function names; `FULL`
- * would add file and line only with DWARF, which the release profile does not compile.
+ * Renders the Gradle symbols block: three settings that only work together.
+ *
+ * - The NDK. Stripping and extraction run the NDK's `llvm-objcopy`, so `ndkPath` names the
+ *   NDK the Rust was compiled with (`NDK_HOME`, else `ANDROID_NDK_HOME`), and `ndkVersion` is
+ *   read from its `source.properties`: Gradle refuses a path whose version differs from its
+ *   own default (`CXX1100`), and without a usable NDK it packs the `.so` unstripped, with
+ *   only a warning.
+ * - `keepDebugSymbols` emptied for the release variants. Tauri's template adds every ABI to
+ *   it inside the debug build type, but the set is global, so without this Gradle strips no
+ *   `.so` in any build type.
+ * - `debugSymbolLevel = "FULL"`, which runs `llvm-objcopy --only-keep-debug`: `.symtab` stays,
+ *   the loaded sections become empty. `SYMBOL_TABLE` runs `--strip-debug` instead, which
+ *   keeps `.rodata`, where Tauri embeds the whole frontend: a symbol file as big as the
+ *   library, per ABI. With no DWARF in the release library, `FULL` is the symbol table only.
  *
  * @param eol - The line ending of the Gradle file.
  * @returns The marker-delimited block, without a trailing line ending.
@@ -34,13 +43,28 @@ function symbolsBlock(eol: string): string {
   return [
     SYMBOLS_START,
     "android {",
-    '  (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))',
+    '  val mokuNdk = (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))',
     "    ?.takeIf { it.isNotBlank() }",
-    "    ?.let { ndkPath = it }",
+    "  if (mokuNdk != null) {",
+    "    ndkPath = mokuNdk",
+    '    val sourceProperties = file("$mokuNdk/source.properties")',
+    "    if (sourceProperties.isFile) {",
+    "      sourceProperties.readLines()",
+    '        .firstOrNull { it.trim().startsWith("Pkg.Revision") }',
+    '        ?.substringAfter("=")',
+    "        ?.trim()",
+    "        ?.let { ndkVersion = it }",
+    "    }",
+    "  }",
     "  buildTypes {",
     '    getByName("release") {',
-    '      ndk { debugSymbolLevel = "SYMBOL_TABLE" }',
+    '      ndk { debugSymbolLevel = "FULL" }',
     "    }",
+    "  }",
+    "}",
+    "androidComponents {",
+    '  onVariants(selector().withBuildType("release")) { variant ->',
+    "    variant.packaging.jniLibs.keepDebugSymbols.set(emptySet<String>())",
     "  }",
     "}",
     SYMBOLS_END

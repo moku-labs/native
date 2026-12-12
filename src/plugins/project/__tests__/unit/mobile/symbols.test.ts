@@ -10,20 +10,28 @@ import { applySymbolsBlock, patchAndroidSymbols } from "../../../mobile/symbols"
 const GRADLE = "plugins {}\n";
 
 describe("applySymbolsBlock", () => {
-  it("asks for the symbol table on the release build type (bug: Play reports native code without debug symbols)", () => {
+  it("asks for the FULL level on the release build type (bug: SYMBOL_TABLE keeps .rodata, where Tauri embeds the frontend, so each symbol file is as big as the library)", () => {
     const gradle = applySymbolsBlock(GRADLE);
 
     expect(gradle.startsWith(`${GRADLE}\n// MOKU-SYMBOLS-START\nandroid {\n`)).toBe(true);
     expect(gradle).toContain(
-      '  buildTypes {\n    getByName("release") {\n      ndk { debugSymbolLevel = "SYMBOL_TABLE" }\n    }\n  }\n}\n// MOKU-SYMBOLS-END\n'
+      '  buildTypes {\n    getByName("release") {\n      ndk { debugSymbolLevel = "FULL" }\n    }\n  }\n}\n'
     );
   });
 
-  it("points Gradle at the NDK the Rust was built with (bug: no default NDK installed, so the .so ships unstripped and no symbols are extracted)", () => {
+  it("points Gradle at the NDK the Rust was built with, version included (bug: CXX1100, the NDK is unusable and the .so ships unstripped)", () => {
+    const gradle = applySymbolsBlock(GRADLE);
+
+    expect(gradle).toContain("    ndkPath = mokuNdk\n");
+    expect(gradle).toContain('    val sourceProperties = file("$mokuNdk/source.properties")\n');
+    expect(gradle).toContain("        ?.let { ndkVersion = it }\n");
+  });
+
+  it("empties keepDebugSymbols for the release variants only (bug: Tauri's debug build type fills the global set, so Gradle strips no .so at all)", () => {
     const gradle = applySymbolsBlock(GRADLE);
 
     expect(gradle).toContain(
-      '  (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))\n    ?.takeIf { it.isNotBlank() }\n    ?.let { ndkPath = it }\n'
+      'androidComponents {\n  onVariants(selector().withBuildType("release")) { variant ->\n    variant.packaging.jniLibs.keepDebugSymbols.set(emptySet<String>())\n  }\n}\n// MOKU-SYMBOLS-END\n'
     );
   });
 

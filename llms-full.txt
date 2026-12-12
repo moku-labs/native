@@ -469,7 +469,7 @@ mobile/patch.ts is orchestration only: it decides WHICH patches a platform needs
 which order, while mobile/profile.ts owns the build-profile patches (the Gradle profile
 block, the debug app name in strings.xml, the debug network security config),
 mobile/signing.ts the Android Gradle signing block (the debug keystore in the debug profile),
-mobile/symbols.ts the Android Gradle native debug symbols block (SYMBOL_TABLE, ndkPath from NDK_HOME),
+mobile/symbols.ts the Android Gradle native debug symbols block (FULL, keepDebugSymbols emptied for release, ndkPath and ndkVersion from NDK_HOME),
 mobile/manifest.ts the main-activity and <application> attributes in AndroidManifest.xml,
 mobile/icon.ts the adaptive icon inset, mobile/shell-link.ts the shell link check,
 mobile/system-bars.ts the Android status bar style in MainActivity.kt,
