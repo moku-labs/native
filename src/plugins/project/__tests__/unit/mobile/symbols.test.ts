@@ -35,6 +35,44 @@ describe("applySymbolsBlock", () => {
     );
   });
 
+  it("writes exactly the Kotlin a real store build proved (bug: an edit drops the ANDROID_NDK_HOME fallback or a guard, and nothing compiles the block before a phone build)", () => {
+    expect(applySymbolsBlock(GRADLE)).toBe(
+      [
+        "plugins {}",
+        "",
+        "// MOKU-SYMBOLS-START",
+        "android {",
+        '  val mokuNdk = (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))',
+        "    ?.takeIf { it.isNotBlank() }",
+        "  if (mokuNdk != null) {",
+        "    ndkPath = mokuNdk",
+        '    val sourceProperties = file("$mokuNdk/source.properties")',
+        "    if (sourceProperties.isFile) {",
+        "      sourceProperties.readLines()",
+        '        .firstOrNull { it.substringBefore("=").trim() == "Pkg.Revision" }',
+        '        ?.substringAfter("=", "")',
+        "        ?.trim()",
+        "        ?.takeIf { it.isNotEmpty() }",
+        "        ?.let { ndkVersion = it }",
+        "    }",
+        "  }",
+        "  buildTypes {",
+        '    getByName("release") {',
+        '      ndk { debugSymbolLevel = "FULL" }',
+        "    }",
+        "  }",
+        "}",
+        "androidComponents {",
+        '  onVariants(selector().withBuildType("release")) { variant ->',
+        "    variant.packaging.jniLibs.keepDebugSymbols.set(emptySet<String>())",
+        "  }",
+        "}",
+        "// MOKU-SYMBOLS-END",
+        ""
+      ].join("\n")
+    );
+  });
+
   it("changes nothing on a second pass (bug: one more block every build)", () => {
     const once = applySymbolsBlock(GRADLE);
 

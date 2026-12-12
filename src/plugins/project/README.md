@@ -923,7 +923,8 @@ symlink is refused, never followed:
 ## Native debug symbols
 
 `patchMobile({ target: "android" })` maintains a `// MOKU-SYMBOLS-START … // MOKU-SYMBOLS-END`
-block in `gen/android/app/build.gradle.kts`, in every profile:
+block in `gen/android/app/build.gradle.kts`, in every profile (abridged: `mobile/symbols.ts` has the
+exact text):
 
 ```kotlin
 android {
