@@ -5,7 +5,8 @@ import { validateProjectConfig } from "./validate";
 /**
  * Complex tier — capability registry + generators/ (the `tauri-plugin-moku-shell` crate
  * among them) + write-if-changed writer + the mobile/ sub-domain (completeness gate, build
- * profile patches, Android signing block, Android manifest attributes, adaptive icon inset,
+ * profile patches, Android signing block, Android native debug symbols block, Android
+ * manifest attributes, adaptive icon inset,
  * shell link check, Xcode settings, iOS deployment target and privacy manifest,
  * runner-command rewrite) + the build-time orientation lock + the page agent scan + the
  * guarded clean.
