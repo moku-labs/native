@@ -290,7 +290,15 @@ describe("createTauriApi", () => {
       "--export-method",
       "release-testing"
     ]);
-    expect(calls[1]?.cmd.slice(2)).toEqual(["android", "build", "--ci", "--aab"]);
+    expect(calls[1]?.cmd.slice(2)).toEqual([
+      "android",
+      "build",
+      "--ci",
+      "--aab",
+      "--target",
+      "aarch64",
+      "armv7"
+    ]);
   });
 
   it("build() hands env to the spawn exactly as given — the profile must reach the web build", async () => {
@@ -308,7 +316,15 @@ describe("createTauriApi", () => {
 
     expect(calls[0]?.env).toEqual({ MOKU_NATIVE_PROFILE: "debug" });
     // D1: the debug profile is a release build — env must not leak into the argv as `--debug`.
-    expect(calls[0]?.cmd.slice(2)).toEqual(["android", "build", "--ci", "--apk"]);
+    expect(calls[0]?.cmd.slice(2)).toEqual([
+      "android",
+      "build",
+      "--ci",
+      "--apk",
+      "--target",
+      "aarch64",
+      "armv7"
+    ]);
   });
 
   it("build() without env spawns with no env key — no empty object, no undefined slot", async () => {

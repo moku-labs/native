@@ -40,6 +40,12 @@ app.tauri.rustcVersion(): Promise<string | undefined>
   | `aab` | android | `--aab` (store bundle) instead of the default `--apk` (installable) |
   | `debug` | android | `--target aarch64` on an `--apk` build; ignored with `aab` |
 
+  Every Android build compiles ARM only (N-ARM): `--target aarch64 armv7` on an `.aab` and on
+  any non-debug `.apk`, `--target aarch64` alone on a debug `.apk` (N-ABI). The x86 and x86_64
+  ABIs serve emulators only, and each costs ~9 GB of Rust target. An `.aab` therefore carries
+  `arm64-v8a` and `armeabi-v7a` libraries; the gradle output paths (`apk/universal/release/`,
+  `bundle/universalRelease/`) do not change, so `collect` finds the artifact as before.
+
   An option a target does not use is ignored, never an error — the `build` plugin forwards the
   app's whole signing/artifact configuration for every target.
 

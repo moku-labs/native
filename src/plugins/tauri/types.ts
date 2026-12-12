@@ -166,8 +166,8 @@ export type Api = {
    * @param opts.simulator - iOS: build the host's simulator slice instead of a device archive.
    * @param opts.exportMethod - iOS device builds: the `--export-method` to archive with.
    * @param opts.aab - Android: emit a store bundle instead of the default installable APK.
-   * @param opts.debug - Android: a debug APK compiles only the `aarch64` ABI; a store build
-   *   or an `.aab` keeps all four.
+   * @param opts.debug - Android: a debug APK compiles only the `aarch64` ABI; every other
+   *   Android build (store or dev APK, every `.aab`) compiles `aarch64` and `armv7` (N-ARM).
    * @param opts.onTick - Called with parsed compile progress ("Compiling crate N/M").
    * @param opts.onOutput - Called with each scrubbed output line.
    * @param opts.env - Extra environment for the tauri CLI, merged over the inherited one, so

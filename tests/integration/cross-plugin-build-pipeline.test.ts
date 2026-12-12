@@ -284,7 +284,15 @@ describe("cross-plugin build pipeline (S05–S07)", () => {
       expect(spawnCalls[0]?.argv[0]).toBe("/usr/bin/node");
       expect(spawnCalls[0]?.argv.slice(2)).toEqual(["android", "init", "--ci"]);
       expect(spawnCalls[1]?.argv.slice(2, 3)).toEqual(["icon"]);
-      expect(spawnCalls[2]?.argv.slice(2)).toEqual(["android", "build", "--ci", "--apk"]);
+      expect(spawnCalls[2]?.argv.slice(2)).toEqual([
+        "android",
+        "build",
+        "--ci",
+        "--apk",
+        "--target",
+        "aarch64",
+        "armv7"
+      ]);
 
       // Completeness flipped not-initialized → complete after init, before the build verb.
       expect(completenessAtBuildVerb).toEqual({ status: "complete" });
