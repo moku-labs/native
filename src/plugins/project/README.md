@@ -77,6 +77,7 @@ namespaced API slice does.
 | `mobile/files.ts` | **the one owner of which generated files a patch may touch** — never anything under `gen/*/build` |
 | `mobile/profile.ts` | the build-profile patches: the Gradle profile block, the debug app name in `strings.xml`, the debug network security config |
 | `mobile/signing.ts` | the Android release-signing block in `app/build.gradle.kts` (the debug keystore in the debug profile) |
+| `mobile/symbols.ts` | the Android native debug symbols block in `app/build.gradle.kts`, in every profile |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
 | `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
@@ -127,7 +128,9 @@ With `purchases`, `Cargo.toml` gains `tauri-plugin-moku-purchases = { path = "..
 `records`, `finish`); `lib.rs` forwards the page's `transactionId` to Kotlin under that same key.
 
 Every generated `Cargo.toml`, on every target and in every profile, carries a release profile
-that trades compile time for a smaller library:
+that trades compile time for a smaller library. Its last line is `strip = true` on every target
+but Android, which gets `strip = "debuginfo"`: Gradle copies the symbol table into the `.aab`
+and strips the `.so` it packs (see [Native debug symbols](#native-debug-symbols)).
 
 ```toml
 [profile.release]
@@ -916,6 +919,30 @@ symlink is refused, never followed:
 [native] Refusing to remove build output outside projectDir: <real path>.
   Remove that link by hand — "<path>" must be a real directory inside <projectDir>.
 ```
+
+## Native debug symbols
+
+`patchMobile({ target: "android" })` maintains a `// MOKU-SYMBOLS-START … // MOKU-SYMBOLS-END`
+block in `gen/android/app/build.gradle.kts`, in every profile:
+
+```kotlin
+android {
+  (System.getenv("NDK_HOME") ?: System.getenv("ANDROID_NDK_HOME"))
+    ?.takeIf { it.isNotBlank() }
+    ?.let { ndkPath = it }
+  buildTypes { getByName("release") { ndk { debugSymbolLevel = "SYMBOL_TABLE" } } }
+}
+```
+
+With the Rust library's symbol table kept by Cargo (`strip = "debuginfo"`), Gradle writes it
+into the `.aab` under `BUNDLE-METADATA/com.android.tools.build.debugsymbols/`, and Play shows
+function names in the crash and ANR stacks of Android vitals. Gradle strips the packed `.so`
+with `llvm-strip`, so the APKs Play serves are no bigger. Both steps need an NDK: `ndkPath`
+names the one `tauri android build` compiled the Rust with. Without it Gradle looks for its own
+default NDK version, and when that is not installed it packs the `.so` unstripped, with only a
+warning. A `local.properties` with `ndk.dir` beside `ndkPath` makes Gradle refuse the build;
+Tauri writes no such file. `FULL` would add file and line only with DWARF, which the release
+profile does not compile.
 
 ## Signing
 
