@@ -68,24 +68,26 @@ const BUILD_CASES: readonly BuildCase[] = [
     tail: ["ios", "build", "--ci"]
   },
   {
-    name: "android plain",
+    // Bug caught (N-ARM): a store APK compiled the x86 emulator ABIs too, ~9.4 GB each.
+    name: "android plain apk compiles only the two ARM ABIs",
     opts: { target: "android" },
-    tail: ["android", "build", "--ci", "--apk"]
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64", "armv7"]
   },
   {
-    name: "android aab",
+    // Bug caught (N-ARM): a store .aab compiled all four ABIs and ran the disk out.
+    name: "android aab compiles only the two ARM ABIs",
     opts: { target: "android", aab: true },
-    tail: ["android", "build", "--ci", "--aab"]
+    tail: ["android", "build", "--ci", "--aab", "--target", "aarch64", "armv7"]
   },
   {
     name: "android aab: false",
     opts: { target: "android", aab: false },
-    tail: ["android", "build", "--ci", "--apk"]
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64", "armv7"]
   },
   {
     name: "android ignores ios-only options",
     opts: { target: "android", simulator: true, exportMethod: "debugging" },
-    tail: ["android", "build", "--ci", "--apk"]
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64", "armv7"]
   },
   {
     // Bug caught (N-ABI): a debug APK compiled all four Rust ABIs and filled the disk.
@@ -94,19 +96,20 @@ const BUILD_CASES: readonly BuildCase[] = [
     tail: ["android", "build", "--ci", "--apk", "--target", "aarch64"]
   },
   {
-    name: "android store apk keeps every ABI (no --target)",
+    name: "android store apk compiles only the two ARM ABIs",
     opts: { target: "android", debug: false },
-    tail: ["android", "build", "--ci", "--apk"]
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64", "armv7"]
   },
   {
-    name: "android dev apk keeps every ABI (no --target)",
+    name: "android dev apk compiles only the two ARM ABIs",
     opts: { target: "android", dev: true },
-    tail: ["android", "build", "--ci", "--apk"]
+    tail: ["android", "build", "--ci", "--apk", "--target", "aarch64", "armv7"]
   },
   {
-    name: "android aab keeps every ABI even in debug",
+    // An .aab goes to Play, so even a debug one carries both ARM ABIs, never aarch64 alone.
+    name: "android aab compiles both ARM ABIs even in debug",
     opts: { target: "android", aab: true, debug: true },
-    tail: ["android", "build", "--ci", "--aab"]
+    tail: ["android", "build", "--ci", "--aab", "--target", "aarch64", "armv7"]
   },
   {
     name: "ios ignores debug",

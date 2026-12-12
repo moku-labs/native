@@ -9,6 +9,12 @@ import type { MobileTarget, Target } from "../../config";
 import type { BuildArgvOptions } from "./types";
 
 /**
+ * The Rust ABIs a non-debug Android build compiles (N-ARM): `arm64-v8a` and `armeabi-v7a`,
+ * the ABIs of every real phone; x86 and x86_64 serve emulators only.
+ */
+const ANDROID_ARM_TARGETS: readonly string[] = ["aarch64", "armv7"];
+
+/**
  * Maps a host architecture to the iOS simulator rust target tauri expects:
  * an Intel host builds the `x86_64` simulator slice, everything else `aarch64-sim`.
  *
@@ -31,8 +37,10 @@ function simulatorTarget(arch: NodeJS.Architecture): string {
  * a device build passes `--export-method` when the app configured one.
  * Android defaults to `--apk` (directly installable) and switches to `--aab`
  * (store submission) on request. A debug APK compiles only `aarch64` (N-ABI): the test
- * phones are arm64, and each extra Rust ABI costs gigabytes in the shared cache. Store
- * builds and every `.aab` keep all four ABIs (no `--target`). Desktop targets take no options.
+ * phones are arm64, and each extra Rust ABI costs gigabytes in the shared cache. Every other
+ * Android build (store `.apk`, dev `.apk`, every `.aab`) compiles the two ARM ABIs only,
+ * `aarch64` and `armv7` (N-ARM): every real phone is ARM, and the x86 ABIs serve emulators
+ * alone. Desktop targets take no options.
  *
  * @param nodePath - Resolved `node` binary path.
  * @param tauriJsPath - Resolved `@tauri-apps/cli/tauri.js` entry path.
@@ -61,10 +69,11 @@ export function buildArgv(
   }
 
   if (opts.target === "android") {
-    if (opts.aab) return [...prefix, "android", "build", "--ci", "--aab"];
-    const apk = [...prefix, "android", "build", "--ci", "--apk"];
+    const android = [...prefix, "android", "build", "--ci"];
+    if (opts.aab) return [...android, "--aab", "--target", ...ANDROID_ARM_TARGETS];
     // N-ABI: a debug APK goes to an arm64 test phone, so only that ABI is compiled.
-    return opts.debug ? [...apk, "--target", "aarch64"] : apk;
+    if (opts.debug) return [...android, "--apk", "--target", "aarch64"];
+    return [...android, "--apk", "--target", ...ANDROID_ARM_TARGETS];
   }
 
   return [...prefix, "build", "--ci"];

@@ -300,6 +300,7 @@ What the generated project adds for a store:
 
 - **A smaller library.** Every `Cargo.toml` carries a `[profile.release]` table (`codegen-units = 1`, `lto = true`, `opt-level = "s"`, `panic = "abort"`, `strip = true`), on every target and in every build profile. It costs compile time.
 - **No unused commands.** A store build sets `build.removeUnusedCommands: true` in `tauri.conf.json`. A debug or dev build leaves it out.
+- **ARM only on Android.** Every `.aab` and every non-debug `.apk` runs `tauri android build --target aarch64 armv7`, so the store bundle carries `arm64-v8a` and `armeabi-v7a` only. The x86 and x86_64 ABIs serve emulators alone, and each took ~9 GB of Rust target. A debug `.apk` compiles `aarch64` alone. No option changes this.
 - **An Android `versionCode`.** An android build with `app.buildNumber` writes it to `bundle.android.versionCode`, as a number.
 - **`Info.plist` keys and a privacy manifest.** `ios.infoPlist` and `ios.privacyManifest`, see [Configuration](#configuration).
 
