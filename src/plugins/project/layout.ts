@@ -59,6 +59,12 @@ export type BundleLayout = {
   readonly genDirectory: string | undefined;
 };
 
+/** The folder of `gen/apple` that Tauri's Xcode project copies into the app as it is. */
+export const IOS_ASSETS_DIRECTORY = "assets";
+
+/** The folder of the web build inside {@link IOS_ASSETS_DIRECTORY}: `<App>.app/assets/web`. */
+export const IOS_WEB_DIRECTORY = "web";
+
 /**
  * The `gen/<platform>` subdirectory name Tauri uses for a mobile target (`"apple"` for iOS).
  *

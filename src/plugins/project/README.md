@@ -102,7 +102,7 @@ namespaced API slice does.
 | `src-tauri/tauri.conf.json` | `generators/tauri-conf.ts` | identity, web build/dev wiring (with `build.removeUnusedCommands` in the store profile), the main window (title, `app.backgroundColor`, `devtools` in an iOS debug build), bundle metadata, Apple signing, the Android `versionCode`, a `plugins.<name>` block per **configured** capability |
 | `src-tauri/Cargo.toml` | `generators/cargo.ts` | package manifest, `tauri` (`~2.12`, the 2.12.x line of `@tauri-apps/api`) with its cargo features (`devtools` in an iOS debug build), one pinned crate per plugin-backed capability, the `[profile.release]` size table, and the iOS-only `objc2` table |
 | `src-tauri/build.rs` | `generators/build-script.ts` | `tauri_build::build()` — without it capabilities are never compiled in and `tauri build` fails |
-| `src-tauri/src/lib.rs`, `src/main.rs` | `generators/rust.ts` | mobile entry point + one `.plugin(...)` line per capability + the iOS `.setup` hook: the safe area, and the idle timer with `app.keepScreenOn` |
+| `src-tauri/src/lib.rs`, `src/main.rs` | `generators/rust.ts` | mobile entry point + one `.plugin(...)` line per capability + the iOS `.setup` hook: the safe area, and the idle timer with `app.keepScreenOn` + the iOS reader of the web build (see [The web build on iOS](#the-web-build-on-ios)) |
 | `src-tauri/capabilities/default.json` | `generators/capabilities.ts` | `core:default` + every capability permission, scoped to Tauri's platform id (`macOS`, `iOS`, `windows`, `linux`, `android`) |
 | `src-tauri/Entitlements.plist` | `generators/entitlements.ts` | App Store sandbox, only for `signing.apple.appStore` macOS builds with no consumer plist |
 | `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `CFBundleDevelopmentRegion` (the first tag) and `CFBundleLocalizations` from `app.localizations`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
@@ -145,6 +145,21 @@ Path fields (`build.frontendDist`, `bundle.macOS.entitlements`) are rebased onto
 `src-tauri` in POSIX form, because that is where Tauri resolves them from.
 `beforeDevCommand`/`beforeBuildCommand` use the object form with an explicit `cwd`, so a
 monorepo consumer's web build runs in its own package.
+
+### The web build on iOS
+
+Tauri embeds the web build in the executable, and Apple refuses an executable whose `__TEXT` is over
+500 MB (error 90122). So on iOS the web build ships as plain files beside it:
+
+- `beforeBuildCommand` is `(<web.build>) && …`: after a successful web build it replaces
+  `gen/apple/assets/web` with `<web.dist>`. Tauri's Xcode project copies `gen/apple/assets` into the
+  app as it is, so the files land in `<App>.app/assets/web`. The copy is an APFS clone and takes no
+  extra disk.
+- `lib.rs` calls `generate_context!(assets = WebFiles::beside_executable())`, which embeds nothing, and
+  `WebFiles` reads each file when the page asks for it. Page URLs stay `tauri://localhost/…`, and a
+  missing file goes through Tauri's own fallbacks to `index.html`.
+
+`tauri ios dev` still loads the page from `web.devUrl`. Every other target embeds the web build as before.
 
 ## API
 

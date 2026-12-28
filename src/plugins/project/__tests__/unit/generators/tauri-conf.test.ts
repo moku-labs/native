@@ -1,5 +1,16 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync
+} from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { generateTauriConf } from "../../../generators/tauri-conf";
 import { resolve } from "../../../registry";
@@ -79,6 +90,61 @@ describe("generateTauriConf", () => {
 
     expect(conf.build.frontendDist).toBe("../../../apps/web/build");
     expect(conf.build.beforeBuildCommand.cwd).toBe(path.resolve("apps/web"));
+  });
+
+  it("embeds the web build on android as before: the command is web.build alone", () => {
+    expect(confFor("android").build.beforeBuildCommand.script).toBe("bun run build");
+  });
+
+  // `cp -c` is a macOS flag, and iOS is only ever built on macOS.
+  describe.skipIf(process.platform !== "darwin")("the iOS before-build command, run by sh", () => {
+    let root: string;
+
+    beforeEach(() => {
+      // A space and a quote: both are legal in a macOS folder name.
+      root = mkdtempSync(path.join(os.tmpdir(), "ann's game "));
+    });
+    afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+    /** Runs the generated command the way tauri does and returns the staged web directory. */
+    const stage = (build: string): string => {
+      const web = {
+        build,
+        devCommand: "true",
+        devUrl: "http://localhost:5173",
+        dist: "dist",
+        cwd: root
+      };
+      const [artifact] = generateTauriConf(
+        generatorInputWith("ios", { web, projectDir: path.join(root, ".moku/tauri") })
+      );
+      const { script, cwd } = JSON.parse(artifact?.content ?? "{}").build.beforeBuildCommand;
+      execFileSync("/bin/sh", ["-c", script], { cwd, stdio: "ignore" });
+      return path.join(root, ".moku/tauri/src-tauri/gen/apple/assets/web");
+    };
+
+    it("replaces the staged build with the fresh one (bug: art the game dropped keeps shipping)", () => {
+      stage("mkdir -p dist/board && echo old > dist/gone.webp && echo 1 > dist/board/a.ktx2");
+      const web = stage("rm dist/gone.webp; echo 2 > dist/board/a.ktx2");
+
+      expect(readFileSync(path.join(web, "board/a.ktx2"), "utf8")).toBe("2\n");
+      expect(existsSync(path.join(web, "gone.webp"))).toBe(false);
+    });
+
+    it("ships the file behind a link (bug: the link points outside the app and the picture is missing)", () => {
+      mkdirSync(path.join(root, "dist"));
+      writeFileSync(path.join(root, "art.webp"), "art");
+      symlinkSync(path.join(root, "art.webp"), path.join(root, "dist/art.webp"));
+      const web = stage("true");
+      rmSync(path.join(root, "art.webp"));
+
+      expect(readFileSync(path.join(web, "art.webp"), "utf8")).toBe("art");
+    });
+
+    it("fails when the web build fails, and keeps its exit code (bug: an old build ships as the new one)", () => {
+      mkdirSync(path.join(root, "dist"));
+      expect(() => stage("true; exit 3")).toThrow(expect.objectContaining({ status: 3 }));
+    });
   });
 
   it("declares the five bundle icon paths tauri icon produces", () => {

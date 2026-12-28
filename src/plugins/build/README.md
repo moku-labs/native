@@ -129,7 +129,7 @@ and every config field stay as they were; there is no flag and no event.
   written into it.
 - **Owner rule.** Cargo names a path package by its path relative to the workspace root, which is the
   same in every copy, so the copies share one slot for their own crates (the app, with the page embedded
-  by `generate_context!`, and `tauri-plugin-moku-shell`, with its `include_str!` script) and file times
+  by `generate_context!` on every target but iOS, and `tauri-plugin-moku-shell`, with its `include_str!` script) and file times
   could pass one copy's output off as fresh for another. `owners.json` in the toolchain directory
   records which copy built each local package last (`project.getLocalCrates()` names them). Before a
   build, the packages whose owner is another copy are `cargo clean -p`-ed through `tauri.cargoClean`,
