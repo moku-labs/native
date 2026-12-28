@@ -41,7 +41,7 @@ async function filesBelow(directory: string): Promise<Set<string>> {
 }
 
 /**
- * Checks that a finished iOS build carries exactly the web files staged for it, `index.html`
+ * Checks that a finished iOS build carries exactly the files staged for it, by name, `index.html`
  * among them. The previous build output is removed before the compile, so every app found here
  * is this build's.
  *
@@ -60,6 +60,7 @@ export async function checkIosWebFiles(
   projectDirectory: string,
   simulator: boolean
 ): Promise<void> {
+  // The staged files are the reference, and the page must be among them.
   const gen = genDirectoryPath(projectDirectory, "ios");
   const webPath = path.join(IOS_ASSETS_DIRECTORY, IOS_WEB_DIRECTORY);
   const staged = await filesBelow(path.join(gen, webPath));
@@ -69,6 +70,7 @@ export async function checkIosWebFiles(
     );
   }
 
+  // Every built app must carry exactly those files.
   let apps = 0;
   for await (const app of glob(simulator ? IOS_SIMULATOR_PATTERNS : IOS_ARCHIVED_APP_PATTERNS, {
     cwd: gen
@@ -79,6 +81,7 @@ export async function checkIosWebFiles(
     const stale = [...shipped].filter(file => !staged.has(file));
     if (missing.length === 0 && stale.length === 0) continue;
 
+    // A missing file is named first: it is what breaks the page.
     const [problem, files] =
       missing.length > 0
         ? [`misses ${missing.length} of ${staged.size} web files`, missing]
@@ -87,6 +90,8 @@ export async function checkIosWebFiles(
       `[native] The iOS app ${problem} (${files[0]}${files.length > 1 ? ", …" : ""}).\n  Run \`native clean --target ios\` and build again.`
     );
   }
+
+  // No app means nothing was checked.
   if (apps === 0) {
     throw new Error(
       `[native] No built iOS app found in ${path.join(gen, "build")}, so its web files cannot be checked.\n  Run \`native doctor\` to diagnose the build output.`

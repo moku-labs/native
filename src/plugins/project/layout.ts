@@ -1,6 +1,6 @@
 /**
  * @file project plugin — the ONE owner of the generated tree's layout: Tauri's desktop
- * bundle-FORMAT table and the mobile `gen/<platform>` directory name. Everything that has
+ * bundle-FORMAT table, the mobile `gen/<platform>` directory name and the iOS web folder. Everything that has
  * to find build output (clean, the completeness gate, the mobile patch pass, and build's
  * collect phase through `project.getBundleLayout`) reads it from here.
  */

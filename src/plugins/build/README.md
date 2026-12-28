@@ -235,7 +235,8 @@ artifact context).
 - **Domain files**: `pipeline.ts` (phase sequencing, timing, `native:phase` emission, the mobile
   init/completeness gate, the icons freshness rule, the live compile→bundle split), `collect.ts`
   (`bundleRoot()` + `bundlePatterns()` + `collectArtifacts()` — pure locate/copy over a
-  `BundleLayout` it is handed), `api.ts` (`prepare`/`run`/`runAll` composition), `types.ts`
+  `BundleLayout` it is handed), `ios-web-files.ts` (the iOS web files check; it imports the web
+  folder's path constants from `project/layout.ts` directly), `api.ts` (`prepare`/`run`/`runAll` composition), `types.ts`
   (`BuildDeps` — the exact `project`/`tauri` slices the pipeline calls), `shared-target.ts` (the
   shared Rust cache: decision, game key, toolchain directories, stamp, pruning, legacy migration, owner
   map, `Cargo.lock`), `cargo-config.ts` (the `[build] target-dir` opt-out scan), `build-lock.ts` (the

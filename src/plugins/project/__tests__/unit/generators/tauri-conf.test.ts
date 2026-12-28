@@ -141,6 +141,12 @@ describe("generateTauriConf", () => {
       expect(readFileSync(path.join(web, "art.webp"), "utf8")).toBe("art");
     });
 
+    it("runs a web build that ends in a comment (bug: the comment swallows the copy, sh fails)", () => {
+      const web = stage("mkdir -p dist && echo page > dist/index.html # release");
+
+      expect(readFileSync(path.join(web, "index.html"), "utf8")).toBe("page\n");
+    });
+
     it("fails when the web build fails, and keeps its exit code (bug: an old build ships as the new one)", () => {
       mkdirSync(path.join(root, "dist"));
       expect(() => stage("true; exit 3")).toThrow(expect.objectContaining({ status: 3 }));

@@ -104,7 +104,8 @@ function shellQuote(value: string): string {
  * reads. It belongs in the before-build command because that is the one moment between the web
  * build and `xcodebuild`. The old copy is removed first, so a file the game dropped does not ship.
  * `cp -c` clones on APFS (a second copy of the art takes no disk) and copies elsewhere; `-L`
- * follows links, as Tauri's embedding does. A failed web build stops the chain.
+ * follows links, as Tauri's embedding does. A failed web build stops the chain. The bracket closes on
+ * its own line, so a `# comment` at the end of `web.build` does not swallow the rest.
  *
  * @param build - The configured `web.build` command.
  * @param dist - The absolute web build directory.
@@ -113,14 +114,17 @@ function shellQuote(value: string): string {
  * @example
  * ```ts
  * stageIosWebBuild("bun run build", "/app/dist", "/app/.moku/tauri");
- * // "(bun run build) && rm -rf '…/gen/apple/assets/web' && mkdir -p '…/gen/apple/assets' && cp -cRL '/app/dist' '…/gen/apple/assets/web'"
+ * // "(bun run build\n) && rm -rf '…/gen/apple/assets/web' && mkdir -p '…/gen/apple/assets' && cp -cRL '/app/dist' '…/gen/apple/assets/web'"
  * ```
  */
 function stageIosWebBuild(build: string, dist: string, projectDirectory: string): string {
+  // Where Xcode picks the web files up.
   const assets = path.resolve(genDirectoryPath(projectDirectory, "ios"), IOS_ASSETS_DIRECTORY);
   const web = shellQuote(path.join(assets, IOS_WEB_DIRECTORY));
+
+  // Build, drop the old copy, lay the new one; any failure stops the chain.
   return [
-    `(${build})`,
+    `(${build}\n)`,
     `rm -rf ${web}`,
     `mkdir -p ${shellQuote(assets)}`,
     `cp -cRL ${shellQuote(dist)} ${web}`

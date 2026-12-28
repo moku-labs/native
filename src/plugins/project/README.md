@@ -151,7 +151,7 @@ monorepo consumer's web build runs in its own package.
 Tauri embeds the web build in the executable, and Apple refuses an executable whose `__TEXT` is over
 500 MB (error 90122). So on iOS the web build ships as plain files beside it:
 
-- `beforeBuildCommand` is `(<web.build>) && …`: after a successful web build it replaces
+- `beforeBuildCommand` is `(<web.build>) && …` (the bracket closes on its own line): after a successful web build it replaces
   `gen/apple/assets/web` with `<web.dist>`. Tauri's Xcode project copies `gen/apple/assets` into the
   app as it is, so the files land in `<App>.app/assets/web`. The copy is an APFS clone and takes no
   extra disk.
