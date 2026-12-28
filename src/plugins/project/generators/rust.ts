@@ -1,7 +1,9 @@
 /**
  * @file project plugin generator — main.rs/lib.rs with mobile entry point, plugin init
- * lines and the iOS setup hook (the safe area, and the idle timer with `app.keepScreenOn`).
+ * lines, the iOS setup hook (the safe area, and the idle timer with `app.keepScreenOn`) and
+ * the iOS asset reader that serves the web build from files beside the executable.
  */
+import { IOS_ASSETS_DIRECTORY, IOS_WEB_DIRECTORY } from "../layout";
 import { crateIdent, sanitizePackageName } from "./cargo";
 import type { Artifact, GeneratorInput } from "./types";
 
@@ -55,6 +57,60 @@ const IDLE_TIMER_CALLS = [
   "          let _: () = msg_send![&*application, setIdleTimerDisabled: true];"
 ];
 
+/**
+ * The iOS asset reader. `generate_context!` embeds the web build in the executable, and Apple
+ * refuses one over 500 MB (error 90122). Its `assets` argument replaces that embedding, so on
+ * iOS the pages come from `<App>.app/assets/web`, where the before-build command of
+ * `tauri.conf.json` puts them (`stageIosWebBuild`). Tauri still answers the same `tauri://localhost`
+ * URLs: a file this reader does not have goes through Tauri's own fallbacks to `index.html`. Only
+ * plain names are joined, so a request cannot climb out of the folder. `iter` and `csp_hashes`
+ * are empty: the generated project lists no assets and sets no CSP.
+ */
+const IOS_WEB_FILES = [
+  "/// Serves the web build from the files beside the executable, not from inside it.",
+  '#[cfg(target_os = "ios")]',
+  "struct WebFiles(std::path::PathBuf);",
+  "",
+  '#[cfg(target_os = "ios")]',
+  "impl WebFiles {",
+  "  fn beside_executable() -> Self {",
+  '    let executable = std::env::current_exe().expect("the app has no executable path");',
+  `    Self(executable.with_file_name("${IOS_ASSETS_DIRECTORY}").join("${IOS_WEB_DIRECTORY}"))`,
+  "  }",
+  "}",
+  "",
+  '#[cfg(target_os = "ios")]',
+  "impl<R: tauri::Runtime> tauri::Assets<R> for WebFiles {",
+  "  fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {",
+  "    let name = std::path::Path::new(key.as_ref().trim_start_matches('/'));",
+  "    let plain = name.components().all(|part| matches!(part, std::path::Component::Normal(_)));",
+  "    if !plain {",
+  "      return None;",
+  "    }",
+  "    std::fs::read(self.0.join(name)).ok().map(std::borrow::Cow::Owned)",
+  "  }",
+  "",
+  "  fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {",
+  "    Box::new(std::iter::empty())",
+  "  }",
+  "",
+  "  fn csp_hashes(",
+  "    &self,",
+  "    _html_path: &tauri::utils::assets::AssetKey,",
+  "  ) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {",
+  "    Box::new(std::iter::empty())",
+  "  }",
+  "}"
+];
+
+/** The app context: iOS reads the web build from files, every other target embeds it. */
+const CONTEXT = [
+  '  #[cfg(target_os = "ios")]',
+  "  let context = tauri::generate_context!(assets = WebFiles::beside_executable());",
+  '  #[cfg(not(target_os = "ios"))]',
+  "  let context = tauri::generate_context!();"
+];
+
 /** Closes the iOS closure and the setup hook. */
 const SETUP_END = ["        })?;", "      }", "      Ok(())", "    })"];
 
@@ -63,7 +119,8 @@ const SETUP_END = ["        })?;", "      }", "      Ok(())", "    })"];
  * `#[cfg_attr(mobile, tauri::mobile_entry_point)]`-annotated `run()` with one
  * `.plugin(...)` init line per resolved capability that has a real Rust init (rows
  * without one, e.g. tray's cargo-feature row, contribute no line), then the iOS
- * safe-area `.setup` hook, which turns the idle timer off too with `app.keepScreenOn`;
+ * safe-area `.setup` hook, which turns the idle timer off too with `app.keepScreenOn`. On iOS
+ * the web build is read from files beside the executable instead of being embedded in it;
  * `main.rs` is a thin entry point that calls into the lib crate.
  *
  * @param input - Frozen global config + capabilities resolved for the target.
@@ -84,14 +141,17 @@ export function generateRust(input: GeneratorInput): Artifact[] {
   const library = [
     ...IOS_MANAGER_IMPORT,
     "",
+    ...IOS_WEB_FILES,
+    "",
     "#[cfg_attr(mobile, tauri::mobile_entry_point)]",
     "pub fn run() {",
+    ...CONTEXT,
     "  tauri::Builder::default()",
     ...pluginLines,
     ...SAFE_AREA_SETUP,
     ...(input.global.app.keepScreenOn ? IDLE_TIMER_CALLS : []),
     ...SETUP_END,
-    "    .run(tauri::generate_context!())",
+    "    .run(context)",
     '    .expect("error while running tauri application");',
     "}",
     ""

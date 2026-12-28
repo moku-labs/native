@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { generateRust } from "../../../generators/rust";
+import { generateTauriConf } from "../../../generators/tauri-conf";
 import { resolve } from "../../../registry";
 import { baseGlobalConfig, generatorInputComposing, generatorInputFor } from "./fixtures";
 
@@ -34,6 +35,17 @@ const SAFE_AREA_SETUP = [
   "      }",
   "      Ok(())",
   "    })"
+].join("\n");
+
+/** The head of `run()`: iOS reads the web build from files, every other target embeds it. */
+const RUN_HEAD = [
+  "#[cfg_attr(mobile, tauri::mobile_entry_point)]",
+  "pub fn run() {",
+  '  #[cfg(target_os = "ios")]',
+  "  let context = tauri::generate_context!(assets = WebFiles::beside_executable());",
+  '  #[cfg(not(target_os = "ios"))]',
+  "  let context = tauri::generate_context!();",
+  "  tauri::Builder::default()"
 ].join("\n");
 
 /** The generated lib.rs for an explicit capability composition. */
@@ -78,26 +90,27 @@ describe("generateRust", () => {
   });
 
   it("lib.rs opens with the iOS-only Manager import, ahead of the entry point", () => {
-    expect(libFor("ios", []).split("\n").slice(0, 4)).toEqual([
-      '#[cfg(target_os = "ios")]',
-      "use tauri::Manager;",
-      "",
-      "#[cfg_attr(mobile, tauri::mobile_entry_point)]"
-    ]);
+    expect(libFor("ios", []).startsWith(`${IOS_MANAGER_IMPORT}\n`)).toBe(true);
   });
 
-  it("lib.rs is the builder, its sorted plugins, the safe-area hook and run — in that order", () => {
-    expect(libFor("ios", [resolve("store"), resolve("haptics")])).toBe(
+  it("lib.rs reads the iOS web build from the folder the before-build command fills (bug: the app opens a blank page)", () => {
+    const lib = libFor("ios", []);
+    const [conf] = generateTauriConf(generatorInputComposing("ios", []));
+    const { script } = JSON.parse(conf?.content ?? "{}").build.beforeBuildCommand;
+
+    expect(lib).toContain('executable.with_file_name("assets").join("web")');
+    expect(script).toMatch(/\/gen\/apple\/assets\/web'$/);
+  });
+
+  it("lib.rs run() is the context, the builder, its sorted plugins, the safe-area hook and run — in that order", () => {
+    const lib = libFor("ios", [resolve("store"), resolve("haptics")]);
+    expect(lib.slice(lib.indexOf("#[cfg_attr(mobile"))).toBe(
       [
-        IOS_MANAGER_IMPORT,
-        "",
-        "#[cfg_attr(mobile, tauri::mobile_entry_point)]",
-        "pub fn run() {",
-        "  tauri::Builder::default()",
+        RUN_HEAD,
         "    .plugin(tauri_plugin_haptics::init())",
         "    .plugin(tauri_plugin_store::Builder::default().build())",
         SAFE_AREA_SETUP,
-        "    .run(tauri::generate_context!())",
+        "    .run(context)",
         '    .expect("error while running tauri application");',
         "}",
         ""
@@ -107,7 +120,7 @@ describe("generateRust", () => {
 
   it("lib.rs carries the safe-area hook even when no capability is composed", () => {
     expect(libFor("ios", [])).toContain(
-      `  tauri::Builder::default()\n${SAFE_AREA_SETUP}\n    .run(tauri::generate_context!())`
+      `  tauri::Builder::default()\n${SAFE_AREA_SETUP}\n    .run(context)`
     );
   });
 

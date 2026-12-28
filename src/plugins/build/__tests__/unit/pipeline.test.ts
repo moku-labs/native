@@ -23,10 +23,14 @@ import { createBuildApi } from "../../api";
 import { bundleRoot, collectArtifacts } from "../../collect";
 import { runCompileAndBundle } from "../../compile";
 import { ICON_SOURCE_STAMP_FILE, runIcons } from "../../icons";
+import { checkIosWebFiles } from "../../ios-web-files";
 import { runCodegen, runPipeline, runPrepare, runScaffold } from "../../pipeline";
 import { realBuildSeams } from "../../seams";
 import type { BuildContext, BuildDeps } from "../../types";
 import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
+
+/** The fake builds here write no app; the check has its own tests, and build.test.ts wires it. */
+vi.mock("../../ios-web-files", () => ({ checkIosWebFiles: vi.fn(async () => {}) }));
 
 // A spy that calls through: the fixtures stay real, and a test can read what collect was handed.
 vi.mock(import("../../collect"), async importOriginal => {
@@ -516,6 +520,23 @@ describe("runCompileAndBundle", () => {
     const clearedAt = project.clearMobileBuildOutput.mock.invocationCallOrder[0] ?? 0;
     const builtAt = tauri.build.mock.invocationCallOrder[0] ?? 0;
     expect(clearedAt).toBeLessThan(builtAt);
+  });
+
+  it("checks the web files of iOS builds only, where that kind of build puts its app (bug: a device build looks for a simulator app and always fails)", async () => {
+    const { ctx, deps } = createMocks();
+    const check = vi.mocked(checkIosWebFiles);
+    check.mockClear();
+
+    await runCompileAndBundle(ctx, deps, { target: "android" });
+    await runCompileAndBundle(ctx, deps, { target: "macos" });
+    expect(check).not.toHaveBeenCalled();
+
+    await runCompileAndBundle(ctx, deps, { target: "ios" });
+    await runCompileAndBundle(ctx, deps, { target: "ios", simulator: true });
+    expect(check.mock.calls).toEqual([
+      [ctx.global.projectDir, false],
+      [ctx.global.projectDir, true]
+    ]);
   });
 
   it("reports the clear as compile progress only when something was removed", async () => {

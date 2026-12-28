@@ -1,8 +1,47 @@
 #[cfg(target_os = "ios")]
 use tauri::Manager;
 
+/// Serves the web build from the files beside the executable, not from inside it.
+#[cfg(target_os = "ios")]
+struct WebFiles(std::path::PathBuf);
+
+#[cfg(target_os = "ios")]
+impl WebFiles {
+  fn beside_executable() -> Self {
+    let executable = std::env::current_exe().expect("the app has no executable path");
+    Self(executable.with_file_name("assets").join("web"))
+  }
+}
+
+#[cfg(target_os = "ios")]
+impl<R: tauri::Runtime> tauri::Assets<R> for WebFiles {
+  fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let name = std::path::Path::new(key.as_ref().trim_start_matches('/'));
+    let plain = name.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !plain {
+      return None;
+    }
+    std::fs::read(self.0.join(name)).ok().map(std::borrow::Cow::Owned)
+  }
+
+  fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
+    Box::new(std::iter::empty())
+  }
+
+  fn csp_hashes(
+    &self,
+    _html_path: &tauri::utils::assets::AssetKey,
+  ) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> {
+    Box::new(std::iter::empty())
+  }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  #[cfg(target_os = "ios")]
+  let context = tauri::generate_context!(assets = WebFiles::beside_executable());
+  #[cfg(not(target_os = "ios"))]
+  let context = tauri::generate_context!();
   tauri::Builder::default()
     .plugin(tauri_plugin_haptics::init())
     .plugin(tauri_plugin_store::Builder::default().build())
@@ -31,6 +70,6 @@ pub fn run() {
       }
       Ok(())
     })
-    .run(tauri::generate_context!())
+    .run(context)
     .expect("error while running tauri application");
 }

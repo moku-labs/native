@@ -26,7 +26,7 @@ const ANDROID_AAB_PATTERN = "app/build/outputs/bundle/**/*elease*/*.aab";
  * simulator target `x86_64`, with no `-sim` suffix, so an x64 host's build output is invisible
  * to the suffixed glob alone.
  */
-const IOS_SIMULATOR_PATTERNS = ["build/*-sim/*.app", "build/x86_64/*.app"] as const;
+export const IOS_SIMULATOR_PATTERNS = ["build/*-sim/*.app", "build/x86_64/*.app"] as const;
 
 /** The signed device archive — one per arch directory, stale ones included (deduplicated). */
 const IOS_DEVICE_PATTERN = "build/**/*.ipa";

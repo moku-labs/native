@@ -4,6 +4,7 @@
  * versionCode, plugin blocks).
  */
 import path from "node:path";
+import { genDirectoryPath, IOS_ASSETS_DIRECTORY, IOS_WEB_DIRECTORY } from "../layout";
 import type { ResolvedCapability, TauriConfFragment } from "../types";
 import { entitlementsPath } from "./entitlements";
 import { relativeToTauriRoot } from "./paths";
@@ -80,6 +81,54 @@ function androidVersionCode(input: GeneratorInput): number | undefined {
   throw new Error(
     `[native] app.buildNumber "${buildNumber}" is not a valid Android versionCode.\n  Use a whole number from 1 to ${MAX_VERSION_CODE}, such as "42".`
   );
+}
+
+/**
+ * Quotes one path for the `sh` that runs Tauri's before-commands.
+ *
+ * @param value - The raw path.
+ * @returns The path as one single-quoted shell word.
+ * @example
+ * ```ts
+ * shellQuote("/apps/Ann's game"); // "'/apps/Ann'\\''s game'"
+ * ```
+ */
+function shellQuote(value: string): string {
+  const escaped = value.replaceAll("'", String.raw`'\''`);
+  return `'${escaped}'`;
+}
+
+/**
+ * Appends to an iOS web build the step that lays its output beside the executable: the dist
+ * replaces `gen/apple/assets/web`, which Xcode copies into the app and the generated `lib.rs`
+ * reads. It belongs in the before-build command because that is the one moment between the web
+ * build and `xcodebuild`. The old copy is removed first, so a file the game dropped does not ship.
+ * `cp -c` clones on APFS (a second copy of the art takes no disk) and copies elsewhere; `-L`
+ * follows links, as Tauri's embedding does. A failed web build stops the chain. The bracket closes on
+ * its own line, so a `# comment` at the end of `web.build` does not swallow the rest.
+ *
+ * @param build - The configured `web.build` command.
+ * @param dist - The absolute web build directory.
+ * @param projectDirectory - The Tauri project root (contains `src-tauri/`).
+ * @returns The before-build command of an iOS build.
+ * @example
+ * ```ts
+ * stageIosWebBuild("bun run build", "/app/dist", "/app/.moku/tauri");
+ * // "(bun run build\n) && rm -rf '…/gen/apple/assets/web' && mkdir -p '…/gen/apple/assets' && cp -cRL '/app/dist' '…/gen/apple/assets/web'"
+ * ```
+ */
+function stageIosWebBuild(build: string, dist: string, projectDirectory: string): string {
+  // Where Xcode picks the web files up.
+  const assets = path.resolve(genDirectoryPath(projectDirectory, "ios"), IOS_ASSETS_DIRECTORY);
+  const web = shellQuote(path.join(assets, IOS_WEB_DIRECTORY));
+
+  // Build, drop the old copy, lay the new one; any failure stops the chain.
+  return [
+    `(${build}\n)`,
+    `rm -rf ${web}`,
+    `mkdir -p ${shellQuote(assets)}`,
+    `cp -cRL ${shellQuote(dist)} ${web}`
+  ].join(" && ");
 }
 
 /**
@@ -184,7 +233,8 @@ function buildPlugins(
  * {@link buildPlugins}; this is where deep-link's scheme rides — per D-011/D-012 the whole
  * v1 mobile-permission story is conf-only). Both path-shaped fields are rebased onto
  * `src-tauri`, which is where Tauri resolves them from, and the before-commands carry an
- * explicit `cwd` so a monorepo consumer's web build runs in its own package.
+ * explicit `cwd` so a monorepo consumer's web build runs in its own package. On iOS the
+ * before-build command also lays the web build beside the executable ({@link stageIosWebBuild}).
  *
  * @param input - Frozen global config + capabilities resolved for the target.
  * @returns A single-artifact array for `src-tauri/tauri.conf.json`.
@@ -198,6 +248,11 @@ function buildPlugins(
 export function generateTauriConf(input: GeneratorInput): Artifact[] {
   const { global, capabilities } = input;
   const webRoot = path.resolve(global.web.cwd ?? ".");
+  const dist = path.resolve(webRoot, global.web.dist);
+  const build =
+    input.target === "ios"
+      ? stageIosWebBuild(global.web.build, dist, global.projectDir)
+      : global.web.build;
   const inspectable = input.target === "ios" && input.profile === "debug";
   const conf = {
     productName: global.app.name,
@@ -205,9 +260,9 @@ export function generateTauriConf(input: GeneratorInput): Artifact[] {
     version: global.app.version ?? "0.1.0",
     build: {
       beforeDevCommand: { script: global.web.devCommand, cwd: webRoot },
-      beforeBuildCommand: { script: global.web.build, cwd: webRoot },
+      beforeBuildCommand: { script: build, cwd: webRoot },
       devUrl: global.web.devUrl,
-      frontendDist: relativeToTauriRoot(global.projectDir, path.resolve(webRoot, global.web.dist)),
+      frontendDist: relativeToTauriRoot(global.projectDir, dist),
       ...(input.profile === "store" ? { removeUnusedCommands: true } : {})
     },
     app: {

@@ -21,6 +21,9 @@ import {
   type Sandbox
 } from "./shared-fixtures";
 
+/** The fake builds here write no app; the check has its own tests, and build.test.ts wires it. */
+vi.mock("../../ios-web-files", () => ({ checkIosWebFiles: async () => {} }));
+
 /** The tauri version the fixtures lock. */
 const TAURI_VERSION = "2.12.7";
 

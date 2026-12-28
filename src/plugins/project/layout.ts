@@ -1,6 +1,6 @@
 /**
  * @file project plugin — the ONE owner of the generated tree's layout: Tauri's desktop
- * bundle-FORMAT table and the mobile `gen/<platform>` directory name. Everything that has
+ * bundle-FORMAT table, the mobile `gen/<platform>` directory name and the iOS web folder. Everything that has
  * to find build output (clean, the completeness gate, the mobile patch pass, and build's
  * collect phase through `project.getBundleLayout`) reads it from here.
  */
@@ -58,6 +58,12 @@ export type BundleLayout = {
   /** The mobile `gen/<platform>` directory relative to `root` — undefined for desktop. */
   readonly genDirectory: string | undefined;
 };
+
+/** The folder of `gen/apple` that Tauri's Xcode project copies into the app as it is. */
+export const IOS_ASSETS_DIRECTORY = "assets";
+
+/** The folder of the web build inside {@link IOS_ASSETS_DIRECTORY}: `<App>.app/assets/web`. */
+export const IOS_WEB_DIRECTORY = "web";
 
 /**
  * The `gen/<platform>` subdirectory name Tauri uses for a mobile target (`"apple"` for iOS).
