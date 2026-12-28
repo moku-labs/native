@@ -28,6 +28,9 @@ import { realBuildSeams } from "../../seams";
 import type { BuildContext, BuildDeps } from "../../types";
 import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
 
+/** The fake builds here write no app; the check has its own tests, and build.test.ts wires it. */
+vi.mock("../../ios-web-files", () => ({ checkIosWebFiles: async () => {} }));
+
 // A spy that calls through: the fixtures stay real, and a test can read what collect was handed.
 vi.mock(import("../../collect"), async importOriginal => {
   const actual = await importOriginal();

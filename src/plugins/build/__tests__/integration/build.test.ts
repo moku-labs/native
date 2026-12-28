@@ -245,6 +245,7 @@ describe("build plugin integration", () => {
       rustTarget
     }) => {
       const genAppleDir = path.join(projectDir, "src-tauri", "gen", "apple");
+      let xcodeCopies = true;
 
       const iosSpawn: SpawnFn = async opts => {
         const verb = opts.cmd.slice(2);
@@ -270,6 +271,11 @@ describe("build plugin integration", () => {
           const simulatorDir = path.join(genAppleDir, "build", rustTarget, "Test App.app");
           await mkdir(simulatorDir, { recursive: true });
           await writeFile(path.join(simulatorDir, "Info.plist"), "<plist/>\n", "utf8");
+          // The before-build command stages the page, and Xcode copies it into the app.
+          for (const assets of [genAppleDir, simulatorDir].slice(0, xcodeCopies ? 2 : 1)) {
+            await mkdir(path.join(assets, "assets", "web"), { recursive: true });
+            await writeFile(path.join(assets, "assets", "web", "index.html"), "<html/>", "utf8");
+          }
           opts.onLine?.("Bundling application (Test App.app)");
           return { code: 0, signal: null, stdout: "built", stderr: "" };
         }
@@ -301,6 +307,13 @@ describe("build plugin integration", () => {
       // Collect took the simulator `.app` DIRECTORY (spaces in the name included).
       expect(result.artifacts).toEqual([path.join(outDir, "ios", "Test App.app")]);
       expect(existsSync(path.join(outDir, "ios", "Test App.app", "Info.plist"))).toBe(true);
+
+      // The next build loses its page on the way into the app: it stops before collect.
+      xcodeCopies = false;
+      await expect(app.build.run({ target: "ios", simulator: true })).rejects.toThrow(
+        "misses 1 of 1 web files"
+      );
+      expect(recordedEvents.filter(event => event.name === "native:complete")).toHaveLength(1);
     });
   });
 
