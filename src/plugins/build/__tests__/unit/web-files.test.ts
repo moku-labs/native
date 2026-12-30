@@ -156,6 +156,15 @@ describe("checkAndroidWebFiles", () => {
     );
   });
 
+  it("does not blame the name when an .aab lost a .gz file (bug: the message says to rename a file an .aab can carry)", async () => {
+    await stage("index.html", "data/level.json.gz");
+    await write(AAB, zipOf(["webassets/assets/web/index.html"]));
+
+    await expect(checkAndroidWebFiles(projectDir, true)).rejects.toThrow(
+      "[native] The Android app misses 1 of 2 web files (data/level.json.gz)."
+    );
+  });
+
   it("checks the newest of two files with one name (bug: a leftover of an earlier build fails every later one)", async () => {
     const old = "app/build/outputs/apk/arm64/release/app-universal-release.apk";
     await stage("index.html");

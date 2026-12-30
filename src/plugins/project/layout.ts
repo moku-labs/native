@@ -1,8 +1,9 @@
 /**
  * @file project plugin — the ONE owner of the generated tree's layout: Tauri's desktop
  * bundle-FORMAT table, the mobile `gen/<platform>` directory name and where a phone build stages
- * its web files. Everything that has to find build output (clean, the completeness gate, the mobile patch pass, and build's
- * collect phase through `project.getBundleLayout`) reads it from here.
+ * its web files. Everything that has to find build output reads it from here: clean, the
+ * completeness gate, the mobile patch pass, build's collect phase (through
+ * `project.getBundleLayout`) and build's web files check (which imports the phone constants).
  */
 import path from "node:path";
 import type { MobileTarget, Target } from "../../config";
@@ -64,6 +65,9 @@ export const IOS_ASSETS_DIRECTORY = "assets";
 
 /** The Gradle module of `gen/android` that becomes the install-time asset pack of an `.aab`. */
 export const ANDROID_WEB_PACK = "webassets";
+
+/** The one file name Gradle leaves out of the web files: the macOS Finder's own. */
+export const ANDROID_SKIPPED_NAME = ".DS_Store";
 
 /** The folder of the web build inside a phone app's assets: `<App>.app/assets/web`, `assets/web`. */
 export const WEB_DIRECTORY = "web";

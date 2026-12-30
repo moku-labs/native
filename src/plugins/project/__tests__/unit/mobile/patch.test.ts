@@ -283,6 +283,21 @@ describe("patchMobile", () => {
     );
   });
 
+  it.each([
+    "settings.gradle",
+    "gradle.properties"
+  ])("refuses an android tree without %s and writes nothing (bug: a bare ENOENT after half the patches)", async file => {
+    const genDir = await seedAndroid();
+    await rm(path.join(genDir, file));
+    const gradlePath = path.join(genDir, "app", "build.gradle.kts");
+    const before = await readFile(gradlePath, "utf8");
+
+    await expect(patchMobile(dir, { target: "android" }, { android: SIGNING })).rejects.toThrow(
+      "[native] Android gen/ tree not found or incomplete"
+    );
+    expect(await readFile(gradlePath, "utf8")).toBe(before);
+  });
+
   it("writes the signing block into build.gradle.kts and never a keystore.properties", async () => {
     const genDir = await seedAndroid();
     const gradlePath = path.join(genDir, "app", "build.gradle.kts");

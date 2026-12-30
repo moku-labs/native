@@ -11,12 +11,21 @@ import { open } from "node:fs/promises";
 const END_SIGNATURE = 0x06_05_4b_50;
 const END_LENGTH = 22;
 
+/** Where the end record keeps the directory's length and its place in the file. */
+const END_DIRECTORY_LENGTH_AT = 12;
+const END_DIRECTORY_OFFSET_AT = 16;
+
 /** The longest archive comment the format allows, which may follow the end record. */
 const LONGEST_COMMENT = 0xff_ff;
 
 /** One central directory entry: its signature, and its length without the variable fields. */
 const ENTRY_SIGNATURE = 0x02_01_4b_50;
 const ENTRY_LENGTH = 46;
+
+/** Where an entry keeps the lengths of its variable fields. */
+const ENTRY_NAME_LENGTH_AT = 28;
+const ENTRY_EXTRA_LENGTH_AT = 30;
+const ENTRY_COMMENT_LENGTH_AT = 32;
 
 /**
  * Reads a slice of the archive.
@@ -46,7 +55,10 @@ async function locateDirectory(
 
   for (let at = tail.length - END_LENGTH; at >= 0; at -= 1) {
     if (tail.readUInt32LE(at) !== END_SIGNATURE) continue;
-    return { length: tail.readUInt32LE(at + 12), offset: tail.readUInt32LE(at + 16) };
+    return {
+      length: tail.readUInt32LE(at + END_DIRECTORY_LENGTH_AT),
+      offset: tail.readUInt32LE(at + END_DIRECTORY_OFFSET_AT)
+    };
   }
   return undefined;
 }
@@ -65,8 +77,10 @@ function entryNames(directory: Buffer): string[] | undefined {
     if (directory.readUInt32LE(at) !== ENTRY_SIGNATURE) return undefined;
 
     // The name follows the fixed part; the extra field and the comment follow the name.
-    const nameLength = directory.readUInt16LE(at + 28);
-    const rest = directory.readUInt16LE(at + 30) + directory.readUInt16LE(at + 32);
+    const nameLength = directory.readUInt16LE(at + ENTRY_NAME_LENGTH_AT);
+    const rest =
+      directory.readUInt16LE(at + ENTRY_EXTRA_LENGTH_AT) +
+      directory.readUInt16LE(at + ENTRY_COMMENT_LENGTH_AT);
     const nameStart = at + ENTRY_LENGTH;
     const next = nameStart + nameLength + rest;
     if (next > directory.length) return undefined;
@@ -90,6 +104,7 @@ function entryNames(directory: Buffer): string[] | undefined {
  * ```
  */
 export async function zipNames(archive: string): Promise<string[]> {
+  // Read the directory only when it lies inside the file, and always close.
   const file = await open(archive);
   try {
     const place = await locateDirectory(file);
@@ -103,6 +118,7 @@ export async function zipNames(archive: string): Promise<string[]> {
     await file.close();
   }
 
+  // No end record, or a damaged directory.
   throw new Error(
     `[native] ${archive} is not a readable ZIP archive, so its files cannot be checked.\n  Build again; if it repeats, run \`native doctor\` to diagnose the build output.`
   );

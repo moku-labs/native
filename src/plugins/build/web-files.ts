@@ -8,6 +8,7 @@
 import { glob, readdir } from "node:fs/promises";
 import path from "node:path";
 import {
+  ANDROID_SKIPPED_NAME,
   ANDROID_WEB_PACK,
   genDirectoryPath,
   IOS_ASSETS_DIRECTORY,
@@ -28,8 +29,8 @@ const IOS_ARCHIVED_APP_PATTERNS = ["build/*.xcarchive/Products/Applications/*.ap
 /** Names Xcode never copies out of a resource folder, so they are no loss. */
 const XCODE_SKIPS: ReadonlySet<string> = new Set([".DS_Store", ".git", ".hg", ".svn", "CVS"]);
 
-/** The one name the generated Gradle block leaves out (`project/mobile/web-pack.ts`). */
-const GRADLE_SKIPS: ReadonlySet<string> = new Set([".DS_Store"]);
+/** The one name the generated Gradle block leaves out. */
+const GRADLE_SKIPS: ReadonlySet<string> = new Set([ANDROID_SKIPPED_NAME]);
 
 /**
  * What Gradle's asset merger does to an `.apk` whatever the settings say, seen in a real build:
@@ -129,16 +130,22 @@ async function stagedFiles(projectDirectory: string, phone: Phone): Promise<Set<
  * @param phone - The phone the build is for.
  * @param staged - The staged paths.
  * @param inApp - The paths found in the app.
+ * @param drops - The names this kind of app can never carry, when there are any.
  * @throws {Error} `[native]` when the app misses a staged file or carries one that was not staged.
  */
-function assertSameFiles(phone: Phone, staged: ReadonlySet<string>, inApp: readonly string[]) {
+function assertSameFiles(
+  phone: Phone,
+  staged: ReadonlySet<string>,
+  inApp: readonly string[],
+  drops?: RegExp
+): void {
   const shipped = packable(inApp, phone);
   const missing = [...staged].filter(file => !shipped.has(file));
   const stale = [...shipped].filter(file => !staged.has(file));
   if (missing.length === 0 && stale.length === 0) return;
 
   // A name Gradle never lets into an .apk: building again would not help.
-  const dropped = missing.find(file => phone === "android" && GRADLE_DROPS.test(file));
+  const dropped = missing.find(file => drops?.test(file));
   if (dropped !== undefined) {
     throw new Error(
       `[native] The Android app misses ${dropped}: Gradle keeps such a name out of an .apk.\n  Give the file another name in the web build.`
@@ -234,7 +241,10 @@ export async function checkAndroidWebFiles(projectDirectory: string, aab: boolea
   const apps = await newestMatchPerName(gen, [pattern]);
   if (apps.size === 0) throw noAppError("android", path.join(gen, "app", "build", "outputs"));
 
+  // Only an `.apk` goes through the merger that drops names.
+  const drops = aab ? undefined : GRADLE_DROPS;
   for (const { relativePath } of apps.values()) {
-    assertSameFiles("android", staged, await filesInArchive(path.join(gen, relativePath), prefix));
+    const inApp = await filesInArchive(path.join(gen, relativePath), prefix);
+    assertSameFiles("android", staged, inApp, drops);
   }
 }

@@ -9,7 +9,7 @@
  */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { ANDROID_WEB_PACK } from "../layout";
+import { ANDROID_SKIPPED_NAME, ANDROID_WEB_PACK } from "../layout";
 import type { PatchResult } from "../types";
 import { writeIfChanged } from "../writer";
 import { placeBlock } from "./marked-block";
@@ -67,7 +67,7 @@ function appBlock(eol: string): string {
     '  it.substringAfterLast(":").startsWith("bundle")',
     "}",
     "android {",
-    '  androidResources { ignoreAssetsPattern = "!.DS_Store" }',
+    `  androidResources { ignoreAssetsPattern = "!${ANDROID_SKIPPED_NAME}" }`,
     "  if (mokuBundle) {",
     `    assetPacks += listOf(":${ANDROID_WEB_PACK}")`,
     "  } else {",

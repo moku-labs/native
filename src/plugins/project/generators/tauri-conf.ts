@@ -100,6 +100,9 @@ function shellQuote(value: string): string {
   return `'${escaped}'`;
 }
 
+/** What `cmd` splits an argument at, or reads as its own syntax. */
+const CMD_UNSAFE = /[\s"%&()<>^|,;=]/;
+
 /**
  * The staging step of a Windows host, where tauri hands the command to `cmd`. Relative paths
  * keep it free of quotes, which would not survive the way there, so a path that needs them is
@@ -118,13 +121,16 @@ function shellQuote(value: string): string {
  * ```
  */
 function stageOnWindows(build: string, dist: string, web: string, cwd: string): string {
-  const [from, to] = [dist, web].map(target => path.relative(cwd, target).replaceAll("/", "\\"));
-  const awkward = [from, to].find(target => /[\s"%&()<>^|]/.test(target ?? ""));
+  // Relative paths, and a refusal for one that `cmd` would split or expand.
+  const [from, to] = [dist, web].map(folder => path.relative(cwd, folder).replaceAll("/", "\\"));
+  const awkward = [from, to].find(folder => CMD_UNSAFE.test(folder ?? ""));
   if (awkward !== undefined) {
     throw new Error(
       `[native] A Windows host cannot stage the web build: "${awkward}" has a space or a special character.\n  Rename the folder, or change web.dist or projectDir.`
     );
   }
+
+  // Build, drop the previous copy, copy.
   return [
     `(${build})`,
     `(if exist ${to} rmdir /s /q ${to})`,

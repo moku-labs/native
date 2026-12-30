@@ -55,6 +55,12 @@ describe("applyWebPackInclude", () => {
     expect(settings).toContain("\r\ninclude ':webassets'\r\n");
     expect(settings.replaceAll("\r\n", "")).not.toContain("\n");
   });
+
+  it("starts on a line of its own after a file without a final newline (bug: the marker is glued to the last include)", () => {
+    expect(applyWebPackInclude("include ':app'")).toBe(
+      "include ':app'\n\n// MOKU-WEB-PACK-START\ninclude ':webassets'\n// MOKU-WEB-PACK-END\n"
+    );
+  });
 });
 
 describe("applyGradleHeap", () => {

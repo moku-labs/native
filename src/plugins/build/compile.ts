@@ -54,11 +54,15 @@ async function checkBuiltTree(
 ): Promise<void> {
   const { target } = opts;
   const { projectDir } = ctx.global;
+
+  // The phone app holds what this build meant to put into it.
   if (target === "android") {
     await deps.project.checkShellLinked({ target, profile });
     await checkAndroidWebFiles(projectDir, opts.aab === true);
   }
   if (target === "ios") await checkIosWebFiles(projectDir, opts.simulator === true);
+
+  // A store page must not carry the editor agent.
   const page = await deps.project.detectPageAgent();
   if (page.agent && profile === "store") throw storeAgentRefusal(ctx.global.web.dist, page.file);
 }
