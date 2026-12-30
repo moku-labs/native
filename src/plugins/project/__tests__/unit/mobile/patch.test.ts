@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { patchMobile } from "../../../mobile/patch";
 import { applySigningBlock } from "../../../mobile/signing";
 import { applySymbolsBlock } from "../../../mobile/symbols";
+import { applyWebPackBlock } from "../../../mobile/web-pack";
 import { orientationManifest } from "../../../orientation";
 import type { ResolvedLaunch } from "../../../types";
 import {
@@ -36,6 +37,16 @@ const seedAndroidManifest = async (genDir: string) => {
   return manifestPath;
 };
 
+/** What a pass always writes into `app/build.gradle.kts`: the symbols, then the web pack. */
+const withSteadyBlocks = (gradle: string) => applyWebPackBlock(applySymbolsBlock(gradle));
+
+/** The other three files of the web pack patch, which every pass reports after the Gradle file. */
+const webPackFiles = (genDir: string) => [
+  path.join(genDir, "webassets", "build.gradle.kts"),
+  path.join(genDir, "settings.gradle"),
+  path.join(genDir, "gradle.properties")
+];
+
 /** The A Memory Missing still, its image at `image`. */
 const launchAt = (image: string): ResolvedLaunch => ({
   image,
@@ -62,6 +73,8 @@ describe("patchMobile", () => {
     const genDir = path.join(dir, "src-tauri", "gen", "android");
     await mkdir(path.join(genDir, "app"), { recursive: true });
     await writeFile(path.join(genDir, "app", "build.gradle.kts"), "plugins {}\n", "utf8");
+    await writeFile(path.join(genDir, "settings.gradle"), "include ':app'\n", "utf8");
+    await writeFile(path.join(genDir, "gradle.properties"), "org.gradle.jvmargs=-Xmx2048m\n");
     return genDir;
   };
 
@@ -270,20 +283,35 @@ describe("patchMobile", () => {
     );
   });
 
+  it.each([
+    "settings.gradle",
+    "gradle.properties"
+  ])("refuses an android tree without %s and writes nothing (bug: a bare ENOENT after half the patches)", async file => {
+    const genDir = await seedAndroid();
+    await rm(path.join(genDir, file));
+    const gradlePath = path.join(genDir, "app", "build.gradle.kts");
+    const before = await readFile(gradlePath, "utf8");
+
+    await expect(patchMobile(dir, { target: "android" }, { android: SIGNING })).rejects.toThrow(
+      "[native] Android gen/ tree not found or incomplete"
+    );
+    expect(await readFile(gradlePath, "utf8")).toBe(before);
+  });
+
   it("writes the signing block into build.gradle.kts and never a keystore.properties", async () => {
     const genDir = await seedAndroid();
     const gradlePath = path.join(genDir, "app", "build.gradle.kts");
 
     const first = await patchMobile(dir, { target: "android" }, { android: SIGNING });
-    expect(first.patched).toEqual([gradlePath]);
+    expect(first.patched).toEqual([gradlePath, ...webPackFiles(genDir)]);
     expect(existsSync(path.join(genDir, "keystore.properties"))).toBe(false);
     expect(await readFile(gradlePath, "utf8")).toBe(
-      applySymbolsBlock(`plugins {}\n\n${SIGNING_BLOCK}\n`)
+      withSteadyBlocks(`plugins {}\n\n${SIGNING_BLOCK}\n`)
     );
 
     const second = await patchMobile(dir, { target: "android" }, { android: SIGNING });
     expect(second.patched).toEqual([]);
-    expect(second.unchanged).toEqual([gradlePath]);
+    expect(second.unchanged).toEqual([gradlePath, ...webPackFiles(genDir)]);
   });
 
   it("removes the signing block and a legacy keystore.properties when unconfigured", async () => {
@@ -295,7 +323,7 @@ describe("patchMobile", () => {
 
     const result = await patchMobile(dir, { target: "android" }, {});
 
-    expect(await readFile(gradlePath, "utf8")).toBe(applySymbolsBlock("plugins {}\n"));
+    expect(await readFile(gradlePath, "utf8")).toBe(withSteadyBlocks("plugins {}\n"));
     expect(existsSync(keystorePropertiesPath)).toBe(false);
     expect(result.patched).toContain(keystorePropertiesPath);
   });
@@ -393,7 +421,10 @@ describe("patchMobile", () => {
       portrait
     );
 
-    expect(first).toEqual({ patched: [gradlePath, manifestPath, taskPath], unchanged: [] });
+    expect(first).toEqual({
+      patched: [gradlePath, ...webPackFiles(genDir), manifestPath, taskPath],
+      unchanged: []
+    });
     expect(await readFile(manifestPath, "utf8")).toBe(
       androidManifest([screenOrientationLine("portrait"), ...TEMPLATE_ACTIVITY_ATTRIBUTES])
     );
@@ -405,7 +436,10 @@ describe("patchMobile", () => {
       portrait
     );
 
-    expect(second).toEqual({ patched: [], unchanged: [gradlePath, manifestPath, taskPath] });
+    expect(second).toEqual({
+      patched: [],
+      unchanged: [gradlePath, ...webPackFiles(genDir), manifestPath, taskPath]
+    });
   });
 
   it("android still patches the manifest when no runner is supplied", async () => {
@@ -420,7 +454,11 @@ describe("patchMobile", () => {
     );
 
     expect(result).toEqual({
-      patched: [path.join(genDir, "app", "build.gradle.kts"), manifestPath],
+      patched: [
+        path.join(genDir, "app", "build.gradle.kts"),
+        ...webPackFiles(genDir),
+        manifestPath
+      ],
       unchanged: []
     });
     expect(await readFile(manifestPath, "utf8")).toContain(
@@ -476,7 +514,15 @@ describe("patchMobile", () => {
     );
 
     expect(result).toEqual({
-      patched: [gradlePath, manifestPath, activityPath, colourPath, themesPath, taskPath],
+      patched: [
+        gradlePath,
+        ...webPackFiles(genDir),
+        manifestPath,
+        activityPath,
+        colourPath,
+        themesPath,
+        taskPath
+      ],
       unchanged: []
     });
     expect(await readFile(activityPath, "utf8")).toContain("SystemBarStyle.dark(");

@@ -60,7 +60,7 @@ namespaced API slice does.
 | `types.ts` | shared types and the public `Api` surface |
 | `api.ts` | API factory: capability resolution + the generate/patch/clean/icon delegations |
 | `validate.ts` | composition-time global-config validation, called from `onInit` |
-| `layout.ts` | **the one owner of the output layout** — the desktop bundle-FORMAT table, the mobile `gen/<platform>` name and `genDirectoryPath(projectDir, target)`, exposed as `getBundleLayout({ target })` |
+| `layout.ts` | **the one owner of the output layout** — the desktop bundle-FORMAT table, the mobile `gen/<platform>` name, `genDirectoryPath(projectDir, target)` and `stagedWebPath(projectDir, target)`, exposed as `getBundleLayout({ target })` |
 | `registry.ts` | the capability registry rows, the name guard, and `resolve()` |
 | `orientation.ts` | the build-time orientation lock: its `Info.ios.plist` entries and its Android main-activity attribute |
 | `xml.ts` | XML text escaping, shared by the plist sidecar and the manifest patch |
@@ -78,6 +78,8 @@ namespaced API slice does.
 | `mobile/profile.ts` | the build-profile patches: the Gradle profile block, the debug app name in `strings.xml`, the debug network security config |
 | `mobile/signing.ts` | the Android release-signing block in `app/build.gradle.kts` (the debug keystore in the debug profile) |
 | `mobile/symbols.ts` | the Android native debug symbols block in `app/build.gradle.kts`, in every profile |
+| `mobile/web-pack.ts` | the Android asset pack of the web build: its Gradle module, its entry in `settings.gradle`, the block in `app/build.gradle.kts`, and Gradle's memory limit |
+| `mobile/marked-block.ts` | one marker-delimited block in a Gradle file: written once, then replaced in place |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
 | `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
@@ -146,20 +148,30 @@ Path fields (`build.frontendDist`, `bundle.macOS.entitlements`) are rebased onto
 `beforeDevCommand`/`beforeBuildCommand` use the object form with an explicit `cwd`, so a
 monorepo consumer's web build runs in its own package.
 
-### The web build on iOS
+### The web build on a phone
 
-Tauri embeds the web build in the executable, and Apple refuses an executable whose `__TEXT` is over
-500 MB (error 90122). So on iOS the web build ships as plain files beside it:
+Tauri embeds the web build in the native library. Apple refuses an executable whose `__TEXT` is over
+500 MB (error 90122), Google Play a base module over 500 MB, and an `.aab` holds one library per ABI,
+so the art twice. So on a phone the web build ships as plain files:
 
-- `beforeBuildCommand` is `(<web.build>) && …` (the bracket closes on its own line): after a successful web build it replaces
-  `gen/apple/assets/web` with `<web.dist>`. Tauri's Xcode project copies `gen/apple/assets` into the
-  app as it is, so the files land in `<App>.app/assets/web`. The copy is an APFS clone and takes no
-  extra disk.
-- `lib.rs` calls `generate_context!(assets = WebFiles::beside_executable())`, which embeds nothing, and
-  `WebFiles` reads each file when the page asks for it. Page URLs stay `tauri://localhost/…`, and a
-  missing file goes through Tauri's own fallbacks to `index.html`.
+| | Where the files are staged | Where they ship | How `lib.rs` reads them |
+|---|---|---|---|
+| iOS | `gen/apple/assets/web` | `<App>.app/assets/web` | files beside the executable |
+| Android `.aab` | `gen/android/webassets/src/main/assets/web` | the install-time asset pack `webassets` | the app's assets, `web/…` |
+| Android `.apk` | the same folder | the app's own assets | the same |
 
-`tauri ios dev` still loads the page from `web.devUrl`. Every other target embeds the web build as before.
+- `beforeBuildCommand` is `(<web.build>) && …` (the bracket closes on its own line): after a successful
+  web build it replaces the staged folder with `<web.dist>`. On macOS the copy is an APFS clone and
+  takes no extra disk. A Windows host gets a `cmd` line with relative paths instead of the `sh` one.
+- `lib.rs` calls `generate_context!(assets = WebFiles::open())`, which embeds nothing, and `WebFiles`
+  reads each file when the page asks for it. Page URLs do not change, and a missing file goes through
+  Tauri's own fallbacks to `index.html`.
+- Play installs an install-time pack together with the app, and Android merges it into the app's
+  assets. So there is nothing to download later, and one reader serves the `.aab` and the `.apk`.
+  The Gradle side is [the web pack](#the-android-web-pack).
+
+`tauri ios dev` and `tauri android dev` still load the page from `web.devUrl`. A desktop target embeds
+the web build.
 
 ## API
 
@@ -312,7 +324,7 @@ paints the window and the icon splash, see [The Android window background](#the-
 
 | Platform | Patches |
 |---|---|
-| android | build profile → release signing → main-activity manifest attributes → status bar style → window background → launch still → locale config → runner command |
+| android | build profile → release signing → native debug symbols → web pack → main-activity manifest attributes → status bar style → window background → launch still → locale config → runner command |
 | ios | Xcode entitlements-modification setting → deployment target → privacy manifest → language folders → debug keys out of `Info.plist` (outside the debug profile) → runner command |
 
 The profile patches run first, so the store profile cuts its Gradle block out byte for byte
@@ -973,13 +985,50 @@ together:
   small only because Cargo stripped everything. The block empties it for the release variants;
   Tauri's debug build type keeps its symbols.
 - **`FULL`, not `SYMBOL_TABLE`.** `SYMBOL_TABLE` runs `llvm-objcopy --strip-debug`, which keeps
-  `.rodata`, where Tauri embeds the whole frontend: a symbol file as big as the library, per
-  ABI. `FULL` runs `--only-keep-debug`, which keeps `.symtab` and empties the loaded sections.
+  `.rodata`: a symbol file as big as the library, per ABI. `FULL` runs `--only-keep-debug`, which keeps `.symtab` and empties the loaded sections.
   The release library has no DWARF, so `FULL` carries the symbol table only.
 
 Measured on «A Memory Missing» (2026-12-12, arm64 + armv7, 400 MB library each): the `.aab`
 went from 814.00 MB to 814.65 MB (two `.so.dbg` of 3.0 MB and 2.5 MB), and the packed `.so`
 kept its size (arm64 408,236,432 → 408,232,072 bytes).
+
+## The Android web pack
+
+`patchMobile({ target: "android" })` writes the Gradle module `gen/android/webassets`, a marked
+`include ':webassets'` in `settings.gradle`, and a `// MOKU-WEB-PACK-START … // MOKU-WEB-PACK-END`
+block in `gen/android/app/build.gradle.kts`:
+
+```kotlin
+val mokuBundle = gradle.startParameter.taskNames.any {
+  it.substringAfterLast(":").startsWith("bundle")
+}
+android {
+  androidResources { ignoreAssetsPattern = "!.DS_Store" }
+  if (mokuBundle) {
+    assetPacks += listOf(":webassets")
+  } else {
+    sourceSets.getByName("release").assets.srcDir("../webassets/src/main/assets")
+    androidResources { noCompress += "" }
+  }
+}
+```
+
+- **Pack or folder.** Only an `.aab` can hold an asset pack, so the Gradle task name decides. One
+  staged folder serves both, and nothing is cleaned between an `.apk` and an `.aab`.
+- **The release build type.** Every build of this package is one, the debug profile too.
+  `tauri android dev` builds the debug type and packs no web files. A hand-run
+  `tauri android build --debug` has no page.
+- **Uncompressed.** A pack is stored raw by default, and `noCompress` does the same for an `.apk`.
+  Measured on a Redmi A5 with «A Memory Missing» (2026-12-29, 10 cold launches each): 22 art bundles
+  loaded in 1.79 s, 1.95 s from a compressed pack, 2.16 s embedded. The price is room on the phone:
+  905 MB of installed files, 685 MB compressed, 600 MB embedded.
+- **Gradle's memory.** Signing an `.aab` keeps the packed bytes of every file in memory. With 680 MB of
+  web files Tauri's limit of 2 GB ran out in two builds of four, so the pass raises `-Xmx` in
+  `gradle.properties` to 4 GB. A higher limit stays.
+- **File names.** Android's packer drops `_folder` and `.file` by default, and the pattern keeps them.
+  On the way into an `.apk` Gradle also unpacks `.gz` files and drops `name~` and `CVS/`, whatever the
+  settings say; an `.aab` keeps all of these. The build plugin compares the finished file with the
+  staged folder by name, so a build that lost a file is refused, not shipped.
 
 ## Signing
 

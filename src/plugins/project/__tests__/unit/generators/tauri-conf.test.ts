@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { generateTauriConf } from "../../../generators/tauri-conf";
+import { generateTauriConf, stagePhoneWebBuild } from "../../../generators/tauri-conf";
 import { resolve } from "../../../registry";
 import { generatorInputComposing, generatorInputFor, generatorInputWith } from "./fixtures";
 
@@ -92,12 +92,30 @@ describe("generateTauriConf", () => {
     expect(conf.build.beforeBuildCommand.cwd).toBe(path.resolve("apps/web"));
   });
 
-  it("embeds the web build on android as before: the command is web.build alone", () => {
-    expect(confFor("android").build.beforeBuildCommand.script).toBe("bun run build");
+  it("clones the art on macOS only, and gives cmd on Windows a line without quotes (bug: a Linux or Windows host cannot build for Android)", () => {
+    const opts = {
+      build: "bun run build",
+      dist: path.resolve("dist"),
+      cwd: path.resolve("."),
+      projectDirectory: path.resolve(".moku/tauri"),
+      target: "android"
+    } as const;
+
+    expect(stagePhoneWebBuild(opts, "darwin")).toContain(" && cp -cRL '");
+    expect(stagePhoneWebBuild(opts, "linux")).toContain(" && cp -RL '");
+    const web = String.raw`.moku\tauri\src-tauri\gen\android\webassets\src\main\assets\web`;
+    expect(stagePhoneWebBuild(opts, "win32")).toBe(
+      String.raw`(bun run build) && (if exist ${web} rmdir /s /q ${web}) && xcopy dist ${web}\ /e /h /i /q /y`
+    );
+    for (const folder of ["web build", "web,build", "web;build", "web=build"]) {
+      expect(() => stagePhoneWebBuild({ ...opts, dist: path.resolve(folder) }, "win32")).toThrow(
+        `[native] A Windows host cannot stage the web build: "${folder}"`
+      );
+    }
   });
 
-  // `cp -c` is a macOS flag, and iOS is only ever built on macOS.
-  describe.skipIf(process.platform !== "darwin")("the iOS before-build command, run by sh", () => {
+  // A Windows host hands the command to cmd, not to sh.
+  describe.skipIf(process.platform === "win32")("the before-build command, run by sh", () => {
     let root: string;
 
     beforeEach(() => {
@@ -107,7 +125,7 @@ describe("generateTauriConf", () => {
     afterEach(() => rmSync(root, { recursive: true, force: true }));
 
     /** Runs the generated command the way tauri does and returns the staged web directory. */
-    const stage = (build: string): string => {
+    const stage = (build: string, target: "android" | "ios" = "ios"): string => {
       const web = {
         build,
         devCommand: "true",
@@ -116,12 +134,22 @@ describe("generateTauriConf", () => {
         cwd: root
       };
       const [artifact] = generateTauriConf(
-        generatorInputWith("ios", { web, projectDir: path.join(root, ".moku/tauri") })
+        generatorInputWith(target, { web, projectDir: path.join(root, ".moku/tauri") })
       );
       const { script, cwd } = JSON.parse(artifact?.content ?? "{}").build.beforeBuildCommand;
       execFileSync("/bin/sh", ["-c", script], { cwd, stdio: "ignore" });
-      return path.join(root, ".moku/tauri/src-tauri/gen/apple/assets/web");
+      const assets =
+        target === "ios" ? "gen/apple/assets" : "gen/android/webassets/src/main/assets";
+      return path.join(root, ".moku/tauri/src-tauri", assets, "web");
     };
+
+    it("stages an Android build into the pack's assets, over the old copy (bug: the pack ships empty, or with dropped art)", () => {
+      stage("mkdir -p dist && echo old > dist/gone.webp", "android");
+      const web = stage("rm dist/gone.webp; echo page > dist/index.html", "android");
+
+      expect(readFileSync(path.join(web, "index.html"), "utf8")).toBe("page\n");
+      expect(existsSync(path.join(web, "gone.webp"))).toBe(false);
+    });
 
     it("replaces the staged build with the fresh one (bug: art the game dropped keeps shipping)", () => {
       stage("mkdir -p dist/board && echo old > dist/gone.webp && echo 1 > dist/board/a.ktx2");

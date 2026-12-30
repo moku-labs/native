@@ -1,8 +1,9 @@
 /**
  * @file project plugin — the ONE owner of the generated tree's layout: Tauri's desktop
- * bundle-FORMAT table, the mobile `gen/<platform>` directory name and the iOS web folder. Everything that has
- * to find build output (clean, the completeness gate, the mobile patch pass, and build's
- * collect phase through `project.getBundleLayout`) reads it from here.
+ * bundle-FORMAT table, the mobile `gen/<platform>` directory name and where a phone build stages
+ * its web files. Everything that has to find build output reads it from here: clean, the
+ * completeness gate, the mobile patch pass, build's collect phase (through
+ * `project.getBundleLayout`) and build's web files check (which imports the phone constants).
  */
 import path from "node:path";
 import type { MobileTarget, Target } from "../../config";
@@ -62,8 +63,14 @@ export type BundleLayout = {
 /** The folder of `gen/apple` that Tauri's Xcode project copies into the app as it is. */
 export const IOS_ASSETS_DIRECTORY = "assets";
 
-/** The folder of the web build inside {@link IOS_ASSETS_DIRECTORY}: `<App>.app/assets/web`. */
-export const IOS_WEB_DIRECTORY = "web";
+/** The Gradle module of `gen/android` that becomes the install-time asset pack of an `.aab`. */
+export const ANDROID_WEB_PACK = "webassets";
+
+/** The one file name Gradle leaves out of the web files: the macOS Finder's own. */
+export const ANDROID_SKIPPED_NAME = ".DS_Store";
+
+/** The folder of the web build inside a phone app's assets: `<App>.app/assets/web`, `assets/web`. */
+export const WEB_DIRECTORY = "web";
 
 /**
  * The `gen/<platform>` subdirectory name Tauri uses for a mobile target (`"apple"` for iOS).
@@ -118,4 +125,25 @@ export function bundleLayout(target: Target): BundleLayout {
 export function genDirectoryPath(projectDirectory: string, target: MobileTarget): string {
   const layout = bundleLayout(target);
   return path.join(projectDirectory, layout.root, `gen/${genDirectoryName(target)}`);
+}
+
+/**
+ * Resolves the folder a phone build stages its web files in: the one Xcode copies into the iOS
+ * app, or the asset folder of the Android web pack.
+ *
+ * @param projectDirectory - The Tauri project root (contains `src-tauri/`).
+ * @param target - The mobile packaging target.
+ * @returns The staged web folder below `gen/<platform>`.
+ * @example
+ * ```ts
+ * stagedWebPath("/repo/.moku/tauri", "ios");
+ * // "/repo/.moku/tauri/src-tauri/gen/apple/assets/web"
+ * stagedWebPath("/repo/.moku/tauri", "android");
+ * // "/repo/.moku/tauri/src-tauri/gen/android/webassets/src/main/assets/web"
+ * ```
+ */
+export function stagedWebPath(projectDirectory: string, target: MobileTarget): string {
+  const assets =
+    target === "ios" ? IOS_ASSETS_DIRECTORY : path.join(ANDROID_WEB_PACK, "src", "main", "assets");
+  return path.join(genDirectoryPath(projectDirectory, target), assets, WEB_DIRECTORY);
 }

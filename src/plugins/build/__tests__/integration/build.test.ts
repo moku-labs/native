@@ -14,6 +14,7 @@ import type { SpawnFn } from "../../../tauri/types";
 import { buildPlugin } from "../../index";
 import { realBuildSeams } from "../../seams";
 import type { BuildContext, RunOptions } from "../../types";
+import { zipOf } from "../zip-fixture";
 
 // R4-6: the app's build plugin passes no seams, so it would get the real ones — the real
 // ~/Library/Caches/moku-native. Every app of this file gets fakes (temp cache root, no git).
@@ -357,7 +358,14 @@ describe("build plugin integration", () => {
             "release"
           );
           await mkdir(apkDir, { recursive: true });
-          await writeFile(path.join(apkDir, "app-universal-release.apk"), "apk-bytes", "utf8");
+          await writeFile(
+            path.join(apkDir, "app-universal-release.apk"),
+            zipOf(["assets/web/index.html"])
+          );
+          // The web build ran inside tauri and staged its page where the generated tree reads it.
+          const staged = path.join(genDir, "webassets", "src", "main", "assets", "web");
+          await mkdir(staged, { recursive: true });
+          await writeFile(path.join(staged, "index.html"), "<html></html>", "utf8");
           // tauri links the generated shell crate into the Gradle settings during the build,
           // by the crate's directory under plugins/.
           await writeFile(

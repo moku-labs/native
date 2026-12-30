@@ -1,7 +1,8 @@
 /**
  * @file build plugin — artifact collection. The bundle-location knowledge itself belongs to
  * the project plugin (`project.getBundleLayout`) and arrives here as a {@link BundleLayout};
- * this file only turns it into globs and copies what they match.
+ * this file only turns it into globs and copies what they match. (The web files check reads the
+ * phone path constants straight from `project/layout.ts`, see `types.ts`.)
  */
 import { cp, glob, mkdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
@@ -15,10 +16,10 @@ import type { PathResolver } from "./types";
  * installer. The `**` covers the optional product-flavour directory, `*elease*` both
  * `release` and `universalRelease`.
  */
-const ANDROID_APK_PATTERN = "app/build/outputs/apk/**/*elease*/*.apk";
+export const ANDROID_APK_PATTERN = "app/build/outputs/apk/**/*elease*/*.apk";
 
 /** The store-bundle equivalent of {@link ANDROID_APK_PATTERN}. */
-const ANDROID_AAB_PATTERN = "app/build/outputs/bundle/**/*elease*/*.aab";
+export const ANDROID_AAB_PATTERN = "app/build/outputs/bundle/**/*elease*/*.aab";
 
 /**
  * The unsigned simulator `.app` DIRECTORIES `tauri ios build --target <simulator slice>`
@@ -278,7 +279,7 @@ type ArtifactMatch = { relativePath: string; modifiedAtMs: number };
  * await newestMatchPerName(root, ["gen/apple/build/**\/*.ipa"]);
  * ```
  */
-async function newestMatchPerName(
+export async function newestMatchPerName(
   root: string,
   patterns: readonly string[]
 ): Promise<Map<string, ArtifactMatch>> {

@@ -122,6 +122,8 @@ describe("complex tier: project plugin (integration)", () => {
     const activityPath = mainActivityPath(genDir);
     await mkdir(path.dirname(activityPath), { recursive: true });
     await writeFile(path.join(genDir, "app", "build.gradle.kts"), "plugins {}\n", "utf8");
+    await writeFile(path.join(genDir, "settings.gradle"), "include ':app'\n", "utf8");
+    await writeFile(path.join(genDir, "gradle.properties"), "org.gradle.jvmargs=-Xmx2048m\n");
     await writeFile(manifestPath, manifest, "utf8");
     await writeFile(activityPath, REAL_MAIN_ACTIVITY, "utf8");
     await mkdir(path.dirname(themesPath(genDir)), { recursive: true });

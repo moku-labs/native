@@ -3,6 +3,7 @@
  * platform needs and in which order. The patches themselves live next door, in
  * `profile.ts` (the Android build-profile patches), `signing.ts` (the Android
  * release-signing block), `symbols.ts` (the Android native debug symbols block),
+ * `web-pack.ts` (the Android asset pack of the web build),
  * `manifest.ts` (the Android main activity's attributes, such as the orientation lock), `system-bars.ts` (the Android status bar icon style from
  * `app.backgroundColor`), `window-background.ts` (the Android window and icon-splash
  * background from the same colour), `launch-still.ts` (the Android launch still from
@@ -38,6 +39,7 @@ import { patchRunner } from "./runner";
 import { assertDebugKeystore, patchAndroidSigning } from "./signing";
 import { patchAndroidSymbols } from "./symbols";
 import { patchAndroidSystemBars } from "./system-bars";
+import { patchAndroidWebPack } from "./web-pack";
 import { patchAndroidWindowBackground } from "./window-background";
 import { patchXcodeSettings } from "./xcode-settings";
 
@@ -131,7 +133,7 @@ async function patchIos(options: {
 
 /**
  * The Android half of {@link patchMobile}: the build-profile patches, the release signing
- * block, the native debug symbols block, the main activity's manifest attributes, the
+ * block, the native debug symbols block, the web pack, the main activity's manifest attributes, the
  * status bar style, the window background, the launch still, the locale config, then the runner command when the caller
  * supplies a runner.
  *
@@ -148,8 +150,8 @@ async function patchIos(options: {
  * @param options.localizations - `app.localizations`; unset removes what a previous pass
  *   declared.
  * @returns The paths patched vs. left unchanged, merged over every patch.
- * @throws {Error} When the `gen/android` tree (or its `app/build.gradle.kts`) is missing, the
- *   debug keystore is missing in the debug profile, the launch image is missing or not an
+ * @throws {Error} When the `gen/android` tree (or a Gradle file the pass writes into) is
+ *   missing, the debug keystore is missing in the debug profile, the launch image is missing or not an
  *   image, or localizations meet a locale config or attribute of the game's own (all before
  *   anything is written), or a patch meets a tree it cannot patch.
  */
@@ -167,8 +169,12 @@ async function patchAndroid(options: {
   const { projectDirectory, genDirectory, runner, profile } = options;
 
   // Refuse a tree `tauri android init` never completed.
-  const buildGradlePath = path.join(genDirectory, "app", "build.gradle.kts");
-  if (!existsSync(genDirectory) || !existsSync(buildGradlePath)) {
+  const neededFiles = [
+    path.join("app", "build.gradle.kts"),
+    "settings.gradle",
+    "gradle.properties"
+  ];
+  if (!neededFiles.every(file => existsSync(path.join(genDirectory, file)))) {
     throw new Error(
       `[native] Android gen/ tree not found or incomplete at ${genDirectory}.\n  Run the mobile init pass (tauri android init) before patching signing state.`
     );
@@ -190,6 +196,7 @@ async function patchAndroid(options: {
     debugKeystore
   );
   const symbolsResult = await patchAndroidSymbols(projectDirectory, genDirectory);
+  const webPackResult = await patchAndroidWebPack(projectDirectory, genDirectory);
   const manifestResult = await patchAndroidManifest(
     projectDirectory,
     genDirectory,
@@ -222,6 +229,7 @@ async function patchAndroid(options: {
     profileResult,
     signingResult,
     symbolsResult,
+    webPackResult,
     manifestResult,
     systemBarsResult,
     windowResult,
@@ -241,7 +249,7 @@ async function patchAndroid(options: {
 /**
  * Deterministic, idempotent post-init patch pass over an existing complete gen/ tree.
  * Android gets, in this order, its build-profile patches, its release signing block, the
- * native debug symbols block (Play's crash stacks), the main activity's manifest
+ * native debug symbols block (Play's crash stacks), the web pack (the web build as files), the main activity's manifest
  * attributes, the system bar style in MainActivity.kt, the window and icon-splash background in the app theme, the launch still (`app.launch`: a
  * translucent start, `MokuLaunch.kt` and two MainActivity.kt hooks), the locale config of
  * `app.localizations`, then the runner command. The profile
@@ -272,7 +280,7 @@ async function patchAndroid(options: {
  *   (ignored on iOS).
  * @param localizations - `app.localizations`; unset removes what a previous pass declared.
  * @returns The paths patched vs. left unchanged, one merged report over every patch.
- * @throws {Error} When the Android `gen/android` tree (or its `app/build.gradle.kts`) is
+ * @throws {Error} When the Android `gen/android` tree (or a Gradle file the pass writes into) is
  *   missing, the debug keystore is missing in the debug profile (before anything is
  *   written), the launch image is missing or not a PNG or WebP (before anything is written),
  *   manifest entries meet a missing manifest or an unclear main activity, a

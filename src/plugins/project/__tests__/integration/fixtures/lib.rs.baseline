@@ -1,19 +1,57 @@
 #[cfg(target_os = "ios")]
 use tauri::Manager;
 
-/// Serves the web build from the files beside the executable, not from inside it.
+/// Serves the web build from the app's own files, not from inside the native library.
 #[cfg(target_os = "ios")]
 struct WebFiles(std::path::PathBuf);
 
 #[cfg(target_os = "ios")]
 impl WebFiles {
-  fn beside_executable() -> Self {
+  fn open() -> Self {
     let executable = std::env::current_exe().expect("the app has no executable path");
     Self(executable.with_file_name("assets").join("web"))
   }
+
+  fn read(&self, name: &std::path::Path) -> Option<Vec<u8>> {
+    std::fs::read(self.0.join(name)).ok()
+  }
 }
 
-#[cfg(target_os = "ios")]
+/// Serves the web build from the app's assets, which an install-time asset pack is part of.
+#[cfg(target_os = "android")]
+struct WebFiles(ndk::asset::AssetManager);
+
+#[cfg(target_os = "android")]
+impl WebFiles {
+  fn open() -> Self {
+    let android = ndk_context::android_context();
+    let vm = unsafe { jni::JavaVM::from_raw(android.vm().cast()) }.expect("no Java VM");
+    let mut env = vm.attach_current_thread().expect("the Java VM refused this thread");
+    let context = unsafe { jni::objects::JObject::from_raw(android.context().cast()) };
+    let manager = env
+      .call_method(&context, "getAssets", "()Landroid/content/res/AssetManager;", &[])
+      .and_then(|value| value.l())
+      .and_then(|manager| env.new_global_ref(manager))
+      .expect("the app has no asset manager");
+    // The native manager lives as long as the Java one, so the reference is never released.
+    let manager = std::mem::ManuallyDrop::new(manager);
+    let native = unsafe {
+      ndk_sys::AAssetManager_fromJava(env.get_raw().cast(), manager.as_raw().cast())
+    };
+    let native = std::ptr::NonNull::new(native).expect("the app has no native asset manager");
+    Self(unsafe { ndk::asset::AssetManager::from_ptr(native) })
+  }
+
+  fn read(&self, name: &std::path::Path) -> Option<Vec<u8>> {
+    let path = std::ffi::CString::new(format!("web/{}", name.to_str()?)).ok()?;
+    let mut asset = self.0.open(&path)?;
+    let mut bytes = Vec::with_capacity(asset.length());
+    std::io::Read::read_to_end(&mut asset, &mut bytes).ok()?;
+    Some(bytes)
+  }
+}
+
+#[cfg(mobile)]
 impl<R: tauri::Runtime> tauri::Assets<R> for WebFiles {
   fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
     let name = std::path::Path::new(key.as_ref().trim_start_matches('/'));
@@ -21,7 +59,7 @@ impl<R: tauri::Runtime> tauri::Assets<R> for WebFiles {
     if !plain {
       return None;
     }
-    std::fs::read(self.0.join(name)).ok().map(std::borrow::Cow::Owned)
+    self.read(name).map(std::borrow::Cow::Owned)
   }
 
   fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> {
@@ -38,9 +76,9 @@ impl<R: tauri::Runtime> tauri::Assets<R> for WebFiles {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-  #[cfg(target_os = "ios")]
-  let context = tauri::generate_context!(assets = WebFiles::beside_executable());
-  #[cfg(not(target_os = "ios"))]
+  #[cfg(mobile)]
+  let context = tauri::generate_context!(assets = WebFiles::open());
+  #[cfg(not(mobile))]
   let context = tauri::generate_context!();
   tauri::Builder::default()
     .plugin(tauri_plugin_haptics::init())
