@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  applyGradleHeap,
   applyWebPackBlock,
   applyWebPackInclude,
   patchAndroidWebPack
@@ -56,6 +57,36 @@ describe("applyWebPackInclude", () => {
   });
 });
 
+describe("applyGradleHeap", () => {
+  it.each([
+    [
+      "raises Tauri's 2 GB",
+      "a=1\norg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nb=2\n",
+      "a=1\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\nb=2\n"
+    ],
+    [
+      "raises a limit in gigabytes",
+      "org.gradle.jvmargs=-Xmx3g\n",
+      "org.gradle.jvmargs=-Xmx4096m\n"
+    ],
+    [
+      "gives a line without a limit one",
+      "org.gradle.jvmargs=-Dfile.encoding=UTF-8\n",
+      "org.gradle.jvmargs=-Dfile.encoding=UTF-8 -Xmx4096m\n"
+    ],
+    ["adds the line", "a=1", "a=1\norg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\n"]
+  ])("%s (bug: Gradle runs out of memory while it signs the .aab)", (_, before, after) => {
+    expect(applyGradleHeap(before)).toBe(after);
+  });
+
+  it.each([
+    "org.gradle.jvmargs=-Xmx4096m\n",
+    "org.gradle.jvmargs=-Xmx8g\n"
+  ])("leaves %j alone (bug: a limit set high enough by hand is lowered)", properties => {
+    expect(applyGradleHeap(properties)).toBe(properties);
+  });
+});
+
 describe("patchAndroidWebPack", () => {
   let dir: string;
   let genDir: string;
@@ -66,6 +97,7 @@ describe("patchAndroidWebPack", () => {
     await mkdir(path.join(genDir, "app"), { recursive: true });
     await writeFile(path.join(genDir, "app", "build.gradle.kts"), "plugins {}\n", "utf8");
     await writeFile(path.join(genDir, "settings.gradle"), SETTINGS, "utf8");
+    await writeFile(path.join(genDir, "gradle.properties"), "org.gradle.jvmargs=-Xmx2048m\n");
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
@@ -73,6 +105,7 @@ describe("patchAndroidWebPack", () => {
     const files = [
       path.join(genDir, "webassets", "build.gradle.kts"),
       path.join(genDir, "settings.gradle"),
+      path.join(genDir, "gradle.properties"),
       path.join(genDir, "app", "build.gradle.kts")
     ];
 

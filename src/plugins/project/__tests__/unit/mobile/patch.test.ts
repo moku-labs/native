@@ -40,10 +40,11 @@ const seedAndroidManifest = async (genDir: string) => {
 /** What a pass always writes into `app/build.gradle.kts`: the symbols, then the web pack. */
 const withSteadyBlocks = (gradle: string) => applyWebPackBlock(applySymbolsBlock(gradle));
 
-/** The other two files of the web pack patch, which every pass reports after the Gradle file. */
+/** The other three files of the web pack patch, which every pass reports after the Gradle file. */
 const webPackFiles = (genDir: string) => [
   path.join(genDir, "webassets", "build.gradle.kts"),
-  path.join(genDir, "settings.gradle")
+  path.join(genDir, "settings.gradle"),
+  path.join(genDir, "gradle.properties")
 ];
 
 /** The A Memory Missing still, its image at `image`. */
@@ -73,6 +74,7 @@ describe("patchMobile", () => {
     await mkdir(path.join(genDir, "app"), { recursive: true });
     await writeFile(path.join(genDir, "app", "build.gradle.kts"), "plugins {}\n", "utf8");
     await writeFile(path.join(genDir, "settings.gradle"), "include ':app'\n", "utf8");
+    await writeFile(path.join(genDir, "gradle.properties"), "org.gradle.jvmargs=-Xmx2048m\n");
     return genDir;
   };
 

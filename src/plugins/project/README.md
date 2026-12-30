@@ -78,7 +78,7 @@ namespaced API slice does.
 | `mobile/profile.ts` | the build-profile patches: the Gradle profile block, the debug app name in `strings.xml`, the debug network security config |
 | `mobile/signing.ts` | the Android release-signing block in `app/build.gradle.kts` (the debug keystore in the debug profile) |
 | `mobile/symbols.ts` | the Android native debug symbols block in `app/build.gradle.kts`, in every profile |
-| `mobile/web-pack.ts` | the Android asset pack of the web build: its Gradle module, its entry in `settings.gradle`, and the block in `app/build.gradle.kts` |
+| `mobile/web-pack.ts` | the Android asset pack of the web build: its Gradle module, its entry in `settings.gradle`, the block in `app/build.gradle.kts`, and Gradle's memory limit |
 | `mobile/marked-block.ts` | one marker-delimited block in a Gradle file: written once, then replaced in place |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
@@ -1022,6 +1022,9 @@ android {
   Measured on a Redmi A5 with «A Memory Missing» (2026-12-29, 10 cold launches each): 22 art bundles
   loaded in 1.79 s, 1.95 s from a compressed pack, 2.16 s embedded. The price is room on the phone:
   905 MB of installed files, 685 MB compressed, 600 MB embedded.
+- **Gradle's memory.** Signing an `.aab` keeps the packed bytes of every file in memory. With 680 MB of
+  web files Tauri's limit of 2 GB ran out in two builds of four, so the pass raises `-Xmx` in
+  `gradle.properties` to 4 GB. A higher limit stays.
 - **File names.** Android's packer drops `_folder` and `.file` by default, and the pattern keeps them.
   On the way into an `.apk` Gradle also unpacks `.gz` files and drops `name~` and `CVS/`, whatever the
   settings say; an `.aab` keeps all of these. The build plugin compares the finished file with the

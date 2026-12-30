@@ -150,8 +150,8 @@ async function patchIos(options: {
  * @param options.localizations - `app.localizations`; unset removes what a previous pass
  *   declared.
  * @returns The paths patched vs. left unchanged, merged over every patch.
- * @throws {Error} When the `gen/android` tree (or its `app/build.gradle.kts` or
- *   `settings.gradle`) is missing, the debug keystore is missing in the debug profile, the launch image is missing or not an
+ * @throws {Error} When the `gen/android` tree (or a Gradle file the pass writes into) is
+ *   missing, the debug keystore is missing in the debug profile, the launch image is missing or not an
  *   image, or localizations meet a locale config or attribute of the game's own (all before
  *   anything is written), or a patch meets a tree it cannot patch.
  */
@@ -169,7 +169,11 @@ async function patchAndroid(options: {
   const { projectDirectory, genDirectory, runner, profile } = options;
 
   // Refuse a tree `tauri android init` never completed.
-  const neededFiles = [path.join("app", "build.gradle.kts"), "settings.gradle"];
+  const neededFiles = [
+    path.join("app", "build.gradle.kts"),
+    "settings.gradle",
+    "gradle.properties"
+  ];
   if (!neededFiles.every(file => existsSync(path.join(genDirectory, file)))) {
     throw new Error(
       `[native] Android gen/ tree not found or incomplete at ${genDirectory}.\n  Run the mobile init pass (tauri android init) before patching signing state.`
@@ -276,8 +280,8 @@ async function patchAndroid(options: {
  *   (ignored on iOS).
  * @param localizations - `app.localizations`; unset removes what a previous pass declared.
  * @returns The paths patched vs. left unchanged, one merged report over every patch.
- * @throws {Error} When the Android `gen/android` tree (or its `app/build.gradle.kts` or
- *   `settings.gradle`) is missing, the debug keystore is missing in the debug profile (before anything is
+ * @throws {Error} When the Android `gen/android` tree (or a Gradle file the pass writes into) is
+ *   missing, the debug keystore is missing in the debug profile (before anything is
  *   written), the launch image is missing or not a PNG or WebP (before anything is written),
  *   manifest entries meet a missing manifest or an unclear main activity, a
  *   background colour meets a tree without exactly one MainActivity.kt to style or without

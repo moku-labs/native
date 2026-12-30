@@ -13,9 +13,23 @@ import { ANDROID_WEB_PACK } from "../layout";
 import type { PatchResult } from "../types";
 import { writeIfChanged } from "../writer";
 import { placeBlock } from "./marked-block";
+import { lineEnding } from "./profile";
 
 const WEB_PACK_START = "// MOKU-WEB-PACK-START";
 const WEB_PACK_END = "// MOKU-WEB-PACK-END";
+
+/**
+ * The Gradle daemon's memory limit, in megabytes. Signing an `.aab` keeps the packed bytes of
+ * every file in memory: with 680 MB of web files Tauri's 2048 ran out in two builds of four
+ * (`signUniversalReleaseBundle`, OutOfMemoryError, 2026-12-30).
+ */
+const GRADLE_HEAP_MB = 4096;
+
+/** The line of `gradle.properties` that carries the daemon's JVM arguments. */
+const JVM_ARGUMENTS = /^org\.gradle\.jvmargs=.*$/m;
+
+/** The heap limit inside it, in megabytes or gigabytes. */
+const JVM_HEAP = /-Xmx(\d+)([gm])/i;
 
 /** The build file of the pack's own Gradle module. */
 const PACK_BUILD_FILE = [
@@ -105,23 +119,55 @@ export function applyWebPackInclude(existing: string): string {
 }
 
 /**
+ * Raises the memory limit of the Gradle daemon to {@link GRADLE_HEAP_MB}; a higher one stays.
+ *
+ * @param existing - The current `gradle.properties` content.
+ * @returns The content with a high enough `-Xmx`.
+ * @example
+ * ```ts
+ * applyGradleHeap("org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n");
+ * // "org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8\n"
+ * ```
+ */
+export function applyGradleHeap(existing: string): string {
+  const heap = `-Xmx${GRADLE_HEAP_MB}m`;
+  const line = JVM_ARGUMENTS.exec(existing)?.[0];
+
+  // No JVM line at all: append one, with the encoding Tauri's template names.
+  if (line === undefined) {
+    const eol = lineEnding(existing);
+    const separator = existing === "" || existing.endsWith(eol) ? "" : eol;
+    return `${existing}${separator}org.gradle.jvmargs=${heap} -Dfile.encoding=UTF-8${eol}`;
+  }
+
+  // Raise the limit it names, or give it one.
+  const [limit, amount, unit] = JVM_HEAP.exec(line) ?? [];
+  if (limit === undefined) return existing.replace(line, () => `${line} ${heap}`);
+  const megabytes = Number(amount) * (unit?.toLowerCase() === "g" ? 1024 : 1);
+  if (megabytes >= GRADLE_HEAP_MB) return existing;
+  return existing.replace(line, () => line.replace(limit, heap));
+}
+
+/**
  * Patches the web pack into `gen/android`: the pack's module, its entry in `settings.gradle`,
- * and the block of `app/build.gradle.kts` that uses it.
+ * the block of `app/build.gradle.kts` that uses it, and the memory Gradle needs to sign it.
  *
  * @param projectDirectory - The Tauri project root.
  * @param genDirectory - The `src-tauri/gen/android` directory.
- * @returns The three Gradle files, patched or unchanged.
+ * @returns The four Gradle files, patched or unchanged.
  */
 export async function patchAndroidWebPack(
   projectDirectory: string,
   genDirectory: string
 ): Promise<PatchResult> {
-  // The three files and what each must hold.
+  // The four files and what each must hold.
   const settingsPath = path.join(genDirectory, "settings.gradle");
+  const propertiesPath = path.join(genDirectory, "gradle.properties");
   const appPath = path.join(genDirectory, "app", "build.gradle.kts");
   const contents: ReadonlyArray<readonly [string, string]> = [
     [path.join(genDirectory, ANDROID_WEB_PACK, "build.gradle.kts"), PACK_BUILD_FILE],
     [settingsPath, applyWebPackInclude(await readFile(settingsPath, "utf8"))],
+    [propertiesPath, applyGradleHeap(await readFile(propertiesPath, "utf8"))],
     [appPath, applyWebPackBlock(await readFile(appPath, "utf8"))]
   ];
 
