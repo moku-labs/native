@@ -37,13 +37,13 @@ const SAFE_AREA_SETUP = [
   "    })"
 ].join("\n");
 
-/** The head of `run()`: iOS reads the web build from files, every other target embeds it. */
+/** The head of `run()`: a phone reads the web build from files, a desktop embeds it. */
 const RUN_HEAD = [
   "#[cfg_attr(mobile, tauri::mobile_entry_point)]",
   "pub fn run() {",
-  '  #[cfg(target_os = "ios")]',
-  "  let context = tauri::generate_context!(assets = WebFiles::beside_executable());",
-  '  #[cfg(not(target_os = "ios"))]',
+  "  #[cfg(mobile)]",
+  "  let context = tauri::generate_context!(assets = WebFiles::open());",
+  "  #[cfg(not(mobile))]",
   "  let context = tauri::generate_context!();",
   "  tauri::Builder::default()"
 ].join("\n");
@@ -100,6 +100,17 @@ describe("generateRust", () => {
 
     expect(lib).toContain('executable.with_file_name("assets").join("web")');
     expect(script).toMatch(/\/gen\/apple\/assets\/web'$/);
+  });
+
+  it("lib.rs reads the Android web build from the asset folder the before-build command fills (bug: the app opens a blank page)", () => {
+    const lib = libFor("android", []);
+    const [conf] = generateTauriConf(generatorInputComposing("android", []));
+    const { script } = JSON.parse(conf?.content ?? "{}").build.beforeBuildCommand;
+
+    expect(lib).toContain('format!("web/{}", name.to_str()?)');
+    expect(script).toMatch(
+      /[/\\]gen[/\\]android[/\\]webassets[/\\]src[/\\]main[/\\]assets[/\\]web/
+    );
   });
 
   it("lib.rs run() is the context, the builder, its sorted plugins, the safe-area hook and run — in that order", () => {

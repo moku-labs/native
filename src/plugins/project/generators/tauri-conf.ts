@@ -4,7 +4,9 @@
  * versionCode, plugin blocks).
  */
 import path from "node:path";
-import { genDirectoryPath, IOS_ASSETS_DIRECTORY, IOS_WEB_DIRECTORY } from "../layout";
+import process from "node:process";
+import type { MobileTarget } from "../../../config";
+import { stagedWebPath } from "../layout";
 import type { ResolvedCapability, TauriConfFragment } from "../types";
 import { entitlementsPath } from "./entitlements";
 import { relativeToTauriRoot } from "./paths";
@@ -99,35 +101,75 @@ function shellQuote(value: string): string {
 }
 
 /**
- * Appends to an iOS web build the step that lays its output beside the executable: the dist
- * replaces `gen/apple/assets/web`, which Xcode copies into the app and the generated `lib.rs`
- * reads. It belongs in the before-build command because that is the one moment between the web
- * build and `xcodebuild`. The old copy is removed first, so a file the game dropped does not ship.
- * `cp -c` clones on APFS (a second copy of the art takes no disk) and copies elsewhere; `-L`
- * follows links, as Tauri's embedding does. A failed web build stops the chain. The bracket closes on
- * its own line, so a `# comment` at the end of `web.build` does not swallow the rest.
+ * The staging step of a Windows host, where tauri hands the command to `cmd`. Relative paths
+ * keep it free of quotes, which would not survive the way there. A step that fails leaves
+ * missing or stale files, and the check of the finished build refuses those.
  *
  * @param build - The configured `web.build` command.
  * @param dist - The absolute web build directory.
- * @param projectDirectory - The Tauri project root (contains `src-tauri/`).
- * @returns The before-build command of an iOS build.
+ * @param web - The absolute staged web folder.
+ * @param cwd - The directory the command runs in.
+ * @returns The before-build command for `cmd`.
  * @example
  * ```ts
- * stageIosWebBuild("bun run build", "/app/dist", "/app/.moku/tauri");
+ * stageOnWindows("bun run build", "C:\\app\\dist", "C:\\app\\web", "C:\\app");
+ * // "bun run build && (if exist web rmdir /s /q web) && xcopy dist web\\ /e /h /i /q /y"
+ * ```
+ */
+function stageOnWindows(build: string, dist: string, web: string, cwd: string): string {
+  const [from, to] = [dist, web].map(target => path.relative(cwd, target).replaceAll("/", "\\"));
+  return [
+    build,
+    `(if exist ${to} rmdir /s /q ${to})`,
+    String.raw`xcopy ${from} ${to}\ /e /h /i /q /y`
+  ].join(" && ");
+}
+
+/**
+ * Appends to a phone's web build the step that stages its output as files: the dist replaces
+ * the folder {@link stagedWebPath} names, which ships inside the app and which the generated
+ * `lib.rs` reads. It belongs in the before-build command because that is the one moment between
+ * the web build and Xcode or Gradle. The old copy is removed first, so a file the game dropped
+ * does not ship. On macOS `cp -c` clones on APFS (a second copy of the art takes no disk) and
+ * copies elsewhere; `-L` follows links, as Tauri's embedding does. A failed web build stops the
+ * chain. The bracket closes on its own line, so a `# comment` at the end of `web.build` does not
+ * swallow the rest.
+ *
+ * @param opts - The web build and where it goes.
+ * @param opts.build - The configured `web.build` command.
+ * @param opts.dist - The absolute web build directory.
+ * @param opts.cwd - The directory the command runs in.
+ * @param opts.projectDirectory - The Tauri project root (contains `src-tauri/`).
+ * @param opts.target - The phone the build is for.
+ * @param host - The host platform id (`process.platform`).
+ * @returns The before-build command of a phone build.
+ * @example
+ * ```ts
+ * stagePhoneWebBuild({ build: "bun run build", dist: "/app/dist", cwd: "/app", projectDirectory: "/app/.moku/tauri", target: "ios" });
  * // "(bun run build\n) && rm -rf '…/gen/apple/assets/web' && mkdir -p '…/gen/apple/assets' && cp -cRL '/app/dist' '…/gen/apple/assets/web'"
  * ```
  */
-function stageIosWebBuild(build: string, dist: string, projectDirectory: string): string {
-  // Where Xcode picks the web files up.
-  const assets = path.resolve(genDirectoryPath(projectDirectory, "ios"), IOS_ASSETS_DIRECTORY);
-  const web = shellQuote(path.join(assets, IOS_WEB_DIRECTORY));
+export function stagePhoneWebBuild(
+  opts: {
+    build: string;
+    dist: string;
+    cwd: string;
+    projectDirectory: string;
+    target: MobileTarget;
+  },
+  host: NodeJS.Platform = process.platform
+): string {
+  const folder = path.resolve(stagedWebPath(opts.projectDirectory, opts.target));
+  if (host === "win32") return stageOnWindows(opts.build, opts.dist, folder, opts.cwd);
 
   // Build, drop the old copy, lay the new one; any failure stops the chain.
+  const web = shellQuote(folder);
+  const clone = host === "darwin" ? "-cRL" : "-RL";
   return [
-    `(${build}\n)`,
+    `(${opts.build}\n)`,
     `rm -rf ${web}`,
-    `mkdir -p ${shellQuote(assets)}`,
-    `cp -cRL ${shellQuote(dist)} ${web}`
+    `mkdir -p ${shellQuote(path.dirname(folder))}`,
+    `cp ${clone} ${shellQuote(opts.dist)} ${web}`
   ].join(" && ");
 }
 
@@ -233,8 +275,8 @@ function buildPlugins(
  * {@link buildPlugins}; this is where deep-link's scheme rides — per D-011/D-012 the whole
  * v1 mobile-permission story is conf-only). Both path-shaped fields are rebased onto
  * `src-tauri`, which is where Tauri resolves them from, and the before-commands carry an
- * explicit `cwd` so a monorepo consumer's web build runs in its own package. On iOS the
- * before-build command also lays the web build beside the executable ({@link stageIosWebBuild}).
+ * explicit `cwd` so a monorepo consumer's web build runs in its own package. On a phone
+ * the before-build command also stages the web build as files ({@link stagePhoneWebBuild}).
  *
  * @param input - Frozen global config + capabilities resolved for the target.
  * @returns A single-artifact array for `src-tauri/tauri.conf.json`.
@@ -249,10 +291,17 @@ export function generateTauriConf(input: GeneratorInput): Artifact[] {
   const { global, capabilities } = input;
   const webRoot = path.resolve(global.web.cwd ?? ".");
   const dist = path.resolve(webRoot, global.web.dist);
+  const { build: webBuild } = global.web;
   const build =
-    input.target === "ios"
-      ? stageIosWebBuild(global.web.build, dist, global.projectDir)
-      : global.web.build;
+    input.target === "ios" || input.target === "android"
+      ? stagePhoneWebBuild({
+          build: webBuild,
+          dist,
+          cwd: webRoot,
+          projectDirectory: global.projectDir,
+          target: input.target
+        })
+      : webBuild;
   const inspectable = input.target === "ios" && input.profile === "debug";
   const conf = {
     productName: global.app.name,

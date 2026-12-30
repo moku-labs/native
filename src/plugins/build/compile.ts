@@ -5,11 +5,11 @@
  */
 import path from "node:path";
 import type { BuildProfile, NativePhase, Target } from "../../config";
-import { checkIosWebFiles } from "./ios-web-files";
 import { emitPhase, profileOf } from "./phase";
 import { realBuildSeams } from "./seams";
 import { resolveSharedTarget, runWithSharedCache } from "./shared-target";
 import type { BuildContext, BuildDeps, BuildSeams, RunOptions } from "./types";
+import { checkAndroidWebFiles, checkIosWebFiles } from "./web-files";
 
 /**
  * Builds the refusal for a store build whose page carries the editor agent (Decision D7).
@@ -32,15 +32,16 @@ function storeAgentRefusal(dist: string, file: string | undefined): Error {
 /**
  * The checks at the end of compile/bundle, before anything is collected: on android the
  * link of every generated plugin crate (the project plugin decides which ones the profile
- * composes: the shell, purchases, notification), on ios the web files inside the built app
- * ({@link checkIosWebFiles}), then the
+ * composes: the shell, purchases, notification), on a phone the web files inside the built app
+ * ({@link checkAndroidWebFiles}, {@link checkIosWebFiles}), then the
  * page — a store build whose page carries the editor agent is refused; a debug or dev build
  * may carry it. They run after the full compile because tauri runs the web build inside
  * `tauri build`.
  *
  * @param ctx - The build pipeline's domain context.
  * @param deps - The resolved project/tauri APIs.
- * @param opts - The target that was compiled, and whether it was for the iOS simulator.
+ * @param opts - The target that was compiled, whether it was for the iOS simulator, and whether
+ *   it made an Android `.aab`.
  * @param profile - The profile it was compiled in.
  * @returns Nothing.
  * @throws {Error} The project plugin's link error, the web files error, or the store refusal.
@@ -52,8 +53,12 @@ async function checkBuiltTree(
   profile: BuildProfile
 ): Promise<void> {
   const { target } = opts;
-  if (target === "android") await deps.project.checkShellLinked({ target, profile });
-  if (target === "ios") await checkIosWebFiles(ctx.global.projectDir, opts.simulator === true);
+  const { projectDir } = ctx.global;
+  if (target === "android") {
+    await deps.project.checkShellLinked({ target, profile });
+    await checkAndroidWebFiles(projectDir, opts.aab === true);
+  }
+  if (target === "ios") await checkIosWebFiles(projectDir, opts.simulator === true);
   const page = await deps.project.detectPageAgent();
   if (page.agent && profile === "store") throw storeAgentRefusal(ctx.global.web.dist, page.file);
 }

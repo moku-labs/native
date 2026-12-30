@@ -1,7 +1,7 @@
 /**
  * @file project plugin generator — Cargo.toml with registry-pinned crate dependencies, the
- * path dependency of every generated local crate, the iOS debug `devtools` feature, and the
- * size profile of a release build.
+ * path dependency of every generated local crate, the iOS-only and Android-only tables, the iOS
+ * debug `devtools` feature, and the size profile of a release build.
  */
 import path from "node:path";
 import type { ResolvedCapability } from "../types";
@@ -29,6 +29,20 @@ export const TAURI_VERSION_REQ = "~2.12";
  * so no other target ever builds the crate and the table adds no per-target difference.
  */
 const IOS_ONLY_DEPENDENCIES = [`[target.'cfg(target_os = "ios")'.dependencies]`, 'objc2 = "0.6"'];
+
+/**
+ * The dependencies only an Android build compiles: the generated `lib.rs` reads the web build
+ * from the app's assets through the NDK. All four are crates Tauri's Android side already
+ * builds, on the same lines: `ndk-context` holds the app context Tauri's window crate stored
+ * there, so a second copy of it would be empty and the app would stop at start.
+ */
+const ANDROID_ONLY_DEPENDENCIES = [
+  `[target.'cfg(target_os = "android")'.dependencies]`,
+  'jni = "0.21"',
+  'ndk = "0.9"',
+  'ndk-context = "0.1"',
+  'ndk-sys = "0.6"'
+];
 
 /**
  * The release profile, for every target and every build profile: the debug build is a
@@ -142,7 +156,7 @@ function dependencyLine(capability: ResolvedCapability): string | undefined {
  * shell crate. Feature-only and permission-only rows contribute no dependency line. An iOS
  * debug build adds `devtools` to those features. The `[profile.release]` table follows (Android
  * keeps the symbol table there, every other target strips it), and
- * the iOS-only `objc2` table closes the file on every target.
+ * the Android-only and iOS-only tables close the file on every target.
  *
  * @param input - Frozen global config + capabilities resolved for the target.
  * @returns A single-artifact array for `src-tauri/Cargo.toml`.
@@ -185,6 +199,8 @@ export function generateCargo(input: GeneratorInput): Artifact[] {
     "",
     ...RELEASE_PROFILE,
     stripLine(input.target),
+    "",
+    ...ANDROID_ONLY_DEPENDENCIES,
     "",
     ...IOS_ONLY_DEPENDENCIES,
     ""

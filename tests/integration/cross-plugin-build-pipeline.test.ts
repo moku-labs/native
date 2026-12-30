@@ -19,6 +19,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Tauri } from "../../src/index";
 import { PHASE_ORDER } from "../../src/index";
+import { zipOf } from "../../src/plugins/build/__tests__/zip-fixture";
 import type { RecordedEvent, TestApp } from "./helpers/create-test-app";
 import { createTestApp } from "./helpers/create-test-app";
 import { spawnBuildSucceeds, spawnFailsWith, spawnSequence } from "./helpers/fixtures";
@@ -244,7 +245,11 @@ describe("cross-plugin build pipeline (S05–S07)", () => {
             "app-universal-release.apk"
           );
           await mkdir(path.dirname(apkPath), { recursive: true });
-          await writeFile(apkPath, "apk-bytes", "utf8");
+          await writeFile(apkPath, zipOf(["assets/web/index.html"]));
+          // The web build ran inside tauri and staged its page where the generated tree reads it.
+          const staged = path.join(genDir, "webassets", "src", "main", "assets", "web");
+          await mkdir(staged, { recursive: true });
+          await writeFile(path.join(staged, "index.html"), "<html></html>", "utf8");
           opts.onLine?.("[1/1] Compiling demo v0.1.0");
           opts.onLine?.("Bundling application (app-universal-release.apk)");
           return { code: 0, signal: null, stdout: "built", stderr: "" };

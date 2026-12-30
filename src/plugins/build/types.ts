@@ -65,7 +65,7 @@ export type PathResolver = (target: string) => string;
  * The dependency API slices the pipeline calls, resolved ONCE in `createBuildApi` and
  * threaded through every phase — `Pick` rather than the whole `Api`, so the exact
  * cross-plugin surface build depends on (D-007) is readable in one place. The one exception is
- * `ios-web-files.ts`, which imports the iOS web folder's path constants from `../project/layout`.
+ * `web-files.ts`, which imports the phone web folders' paths from `../project/layout`.
  */
 export type BuildDeps = {
   readonly project: Pick<

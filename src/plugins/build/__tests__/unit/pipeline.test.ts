@@ -23,14 +23,17 @@ import { createBuildApi } from "../../api";
 import { bundleRoot, collectArtifacts } from "../../collect";
 import { runCompileAndBundle } from "../../compile";
 import { ICON_SOURCE_STAMP_FILE, runIcons } from "../../icons";
-import { checkIosWebFiles } from "../../ios-web-files";
 import { runCodegen, runPipeline, runPrepare, runScaffold } from "../../pipeline";
 import { realBuildSeams } from "../../seams";
 import type { BuildContext, BuildDeps } from "../../types";
+import { checkAndroidWebFiles, checkIosWebFiles } from "../../web-files";
 import { cacheDirOf, createSandbox, createSeams, type Sandbox } from "./shared-fixtures";
 
 /** The fake builds here write no app; the check has its own tests, and build.test.ts wires it. */
-vi.mock("../../ios-web-files", () => ({ checkIosWebFiles: vi.fn(async () => {}) }));
+vi.mock("../../web-files", () => ({
+  checkAndroidWebFiles: vi.fn(async () => {}),
+  checkIosWebFiles: vi.fn(async () => {})
+}));
 
 // A spy that calls through: the fixtures stay real, and a test can read what collect was handed.
 vi.mock(import("../../collect"), async importOriginal => {
@@ -522,21 +525,34 @@ describe("runCompileAndBundle", () => {
     expect(clearedAt).toBeLessThan(builtAt);
   });
 
-  it("checks the web files of iOS builds only, where that kind of build puts its app (bug: a device build looks for a simulator app and always fails)", async () => {
+  it("checks the web files of phone builds only, where that kind of build puts its app (bug: a device build looks for a simulator app, an .aab build for an .apk, and always fails)", async () => {
     const { ctx, deps } = createMocks();
-    const check = vi.mocked(checkIosWebFiles);
-    check.mockClear();
+    const ios = vi.mocked(checkIosWebFiles).mockClear();
+    const android = vi.mocked(checkAndroidWebFiles).mockClear();
 
-    await runCompileAndBundle(ctx, deps, { target: "android" });
     await runCompileAndBundle(ctx, deps, { target: "macos" });
-    expect(check).not.toHaveBeenCalled();
-
     await runCompileAndBundle(ctx, deps, { target: "ios" });
     await runCompileAndBundle(ctx, deps, { target: "ios", simulator: true });
-    expect(check.mock.calls).toEqual([
-      [ctx.global.projectDir, false],
-      [ctx.global.projectDir, true]
+    await runCompileAndBundle(ctx, deps, { target: "android" });
+    await runCompileAndBundle(ctx, deps, { target: "android", aab: true });
+
+    const { projectDir } = ctx.global;
+    expect(ios.mock.calls).toEqual([
+      [projectDir, false],
+      [projectDir, true]
     ]);
+    expect(android.mock.calls).toEqual([
+      [projectDir, false],
+      [projectDir, true]
+    ]);
+  });
+
+  it("fails the open phase when the Android web files check refuses (bug: a build with a hole is collected)", async () => {
+    const { ctx, deps, emit } = createMocks();
+    vi.mocked(checkAndroidWebFiles).mockRejectedValueOnce(new Error("[native] misses 1 file"));
+
+    await expect(runCompileAndBundle(ctx, deps, { target: "android" })).rejects.toThrow("misses 1");
+    expect(phaseKeys(emit).at(-1)).toBe("bundle:error");
   });
 
   it("reports the clear as compile progress only when something was removed", async () => {

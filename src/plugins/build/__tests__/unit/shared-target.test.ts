@@ -19,7 +19,10 @@ import {
 } from "./shared-fixtures";
 
 /** The fake builds here write no app; the check has its own tests, and build.test.ts wires it. */
-vi.mock("../../ios-web-files", () => ({ checkIosWebFiles: async () => {} }));
+vi.mock("../../web-files", () => ({
+  checkAndroidWebFiles: async () => {},
+  checkIosWebFiles: async () => {}
+}));
 
 /** What the lock wrapper below records, and the failure it adds to `release`. */
 const lockSpy = vi.hoisted(() => ({

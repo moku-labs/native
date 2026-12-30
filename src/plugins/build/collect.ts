@@ -15,10 +15,10 @@ import type { PathResolver } from "./types";
  * installer. The `**` covers the optional product-flavour directory, `*elease*` both
  * `release` and `universalRelease`.
  */
-const ANDROID_APK_PATTERN = "app/build/outputs/apk/**/*elease*/*.apk";
+export const ANDROID_APK_PATTERN = "app/build/outputs/apk/**/*elease*/*.apk";
 
 /** The store-bundle equivalent of {@link ANDROID_APK_PATTERN}. */
-const ANDROID_AAB_PATTERN = "app/build/outputs/bundle/**/*elease*/*.aab";
+export const ANDROID_AAB_PATTERN = "app/build/outputs/bundle/**/*elease*/*.aab";
 
 /**
  * The unsigned simulator `.app` DIRECTORIES `tauri ios build --target <simulator slice>`
@@ -278,7 +278,7 @@ type ArtifactMatch = { relativePath: string; modifiedAtMs: number };
  * await newestMatchPerName(root, ["gen/apple/build/**\/*.ipa"]);
  * ```
  */
-async function newestMatchPerName(
+export async function newestMatchPerName(
   root: string,
   patterns: readonly string[]
 ): Promise<Map<string, ArtifactMatch>> {

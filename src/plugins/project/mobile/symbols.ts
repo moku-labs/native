@@ -11,7 +11,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PatchResult } from "../types";
 import { writeIfChanged } from "../writer";
-import { lineEnding } from "./profile";
+import { placeBlock } from "./marked-block";
 
 const SYMBOLS_START = "// MOKU-SYMBOLS-START";
 const SYMBOLS_END = "// MOKU-SYMBOLS-END";
@@ -29,8 +29,7 @@ const SYMBOLS_END = "// MOKU-SYMBOLS-END";
  *   `.so` in any build type.
  * - `debugSymbolLevel = "FULL"`, which runs `llvm-objcopy --only-keep-debug`: `.symtab` stays,
  *   the loaded sections become empty. `SYMBOL_TABLE` runs `--strip-debug` instead, which
- *   keeps `.rodata`, where Tauri embeds the whole frontend: a symbol file as big as the
- *   library, per ABI. With no DWARF in the release library, `FULL` is the symbol table only.
+ *   keeps `.rodata`, so a symbol file is as big as the library, per ABI. With no DWARF in the release library, `FULL` is the symbol table only.
  *
  * @param eol - The line ending of the Gradle file.
  * @returns The marker-delimited block, without a trailing line ending.
@@ -85,18 +84,7 @@ function symbolsBlock(eol: string): string {
  * ```
  */
 export function applySymbolsBlock(existing: string): string {
-  const eol = lineEnding(existing);
-  const start = existing.indexOf(SYMBOLS_START);
-  const end = existing.indexOf(SYMBOLS_END, start);
-
-  // A previous pass wrote one: replace it in place.
-  if (start !== -1 && end !== -1) {
-    return `${existing.slice(0, start)}${symbolsBlock(eol)}${existing.slice(end + SYMBOLS_END.length)}`;
-  }
-
-  // First pass: append on lines of its own.
-  const separator = existing.endsWith(eol) ? "" : eol;
-  return `${existing}${separator}${eol}${symbolsBlock(eol)}${eol}`;
+  return placeBlock(existing, { start: SYMBOLS_START, end: SYMBOLS_END, render: symbolsBlock });
 }
 
 /**

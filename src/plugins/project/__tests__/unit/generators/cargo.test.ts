@@ -4,6 +4,15 @@ import { generateCargo, sanitizePackageName } from "../../../generators/cargo";
 import { resolve } from "../../../registry";
 import { generatorInputComposing, generatorInputFor } from "./fixtures";
 
+/** The Android-only dependency table: the crates that read the asset pack. */
+const ANDROID_TARGET_TABLE = [
+  `[target.'cfg(target_os = "android")'.dependencies]`,
+  'jni = "0.21"',
+  'ndk = "0.9"',
+  'ndk-context = "0.1"',
+  'ndk-sys = "0.6"'
+].join("\n");
+
 /** The iOS-only dependency table every generated Cargo.toml ends with. */
 const IOS_TARGET_TABLE = [`[target.'cfg(target_os = "ios")'.dependencies]`, 'objc2 = "0.6"'].join(
   "\n"
@@ -86,8 +95,8 @@ describe("generateCargo", () => {
     "linux",
     "ios",
     "android"
-  ] as const)("ends with the iOS-only objc2 table on %s", target => {
-    const tail = `\n\n${IOS_TARGET_TABLE}\n`;
+  ] as const)("ends with the Android-only and iOS-only tables on %s (bug: a desktop or iOS build compiles the NDK crates)", target => {
+    const tail = `\n\n${ANDROID_TARGET_TABLE}\n\n${IOS_TARGET_TABLE}\n`;
     expect(cargoFor(target, []).slice(-tail.length)).toBe(tail);
   });
 
@@ -169,6 +178,8 @@ describe("generateCargo", () => {
         "",
         RELEASE_PROFILE,
         "strip = true",
+        "",
+        ANDROID_TARGET_TABLE,
         "",
         IOS_TARGET_TABLE,
         ""

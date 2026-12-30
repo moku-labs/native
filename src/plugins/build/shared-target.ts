@@ -663,7 +663,7 @@ async function tripleDirectories(targetDirectory: string): Promise<string[]> {
 /**
  * The owner rule: Cargo names a path package by its path relative to the workspace root, which
  * is the same in every copy of a game, so two copies share one slot for their own crates — the
- * app (its assets are embedded) and the shell (its page script is embedded) — and file times
+ * app (a desktop one embeds its assets) and the shell (its page script is embedded) — and file times
  * could pass one copy's output off as fresh for another. So before a build, every local package
  * whose recorded owner is another copy (or nobody) is `cargo clean`ed, for the host and every
  * triple directory in the cache; then this copy becomes the owner of all its local packages,
