@@ -12,7 +12,7 @@ ONLY="${2:-HostTests}"
 LOG=".build/test.log"
 
 mkdir -p .build/Generated
-bun -e 'import { PURCHASES_STORE_SWIFT } from "../../../src/plugins/project/generators/purchases/ios"; await Bun.write(".build/Generated/PurchasesStore.swift", PURCHASES_STORE_SWIFT);'
+bun -e 'import { PURCHASES_STORE_SWIFT } from "../../../generators/purchases/ios"; await Bun.write(".build/Generated/PurchasesStore.swift", PURCHASES_STORE_SWIFT);'
 cp -R Host Tests project.yml .build/
 cd .build
 xcodegen --quiet

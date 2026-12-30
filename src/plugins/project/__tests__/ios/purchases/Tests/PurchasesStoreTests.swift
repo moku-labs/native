@@ -33,6 +33,8 @@ final class PurchasesStoreTests: XCTestCase {
     session.resetToDefaultState()
     session.disableDialogs = true
     session.clearTransactions()
+    // The clearing reaches StoreKit's cache late and would take the test's first purchase along.
+    try await Task.sleep(nanoseconds: 1_000_000_000)
     page = Page()
   }
 
@@ -105,6 +107,40 @@ final class PurchasesStoreTests: XCTestCase {
 
     let left = await store.records()
     XCTAssertEqual(left.map(\.store), ["crystals.500"])
+  }
+
+  // Bug: after a restart the game sees no paid purchase, or cannot finish it.
+  func testANewStoreFindsAndFinishesAnEarlierPurchase() async throws {
+    _ = await makeStore().buy("crystals.100")
+    try await expectPushes(1)
+
+    let later = await makeStore().records()
+    XCTAssertEqual(later.map(\.transactionId), page.pushes.map(\.transactionId))
+    await makeStore().finish(try XCTUnwrap(later.first).transactionId)
+
+    let left = await makeStore().records()
+    XCTAssertEqual(left, [])
+  }
+
+  // Bug: StoreKit replays the old transaction to a buy that starts while finish still runs, or
+  // after a finish that did not hold; the game hears "purchased" and nothing ever arrives.
+  func testAFinishedTransactionIsNotSoldAsANewPurchase() async throws {
+    var replay: Product.PurchaseResult?
+    let store = makeStore { product in
+      if let replay { return replay }
+      return try await PurchasesStore.confirmInScene(product)
+    }
+    _ = await store.buy("crystals.100")
+    let paid = await store.records()
+    let id = try XCTUnwrap(paid.first).transactionId
+
+    for await result in Transaction.unfinished { replay = .success(result) }
+    XCTAssertNotNil(replay)
+    await store.finish(id)
+
+    let replayed = await store.buy("crystals.100")
+    XCTAssertEqual(replayed, .failed)
+    try await expectPushes(1)
   }
 
   // Bug: closing the sheet shows an error, or an error looks like a closed sheet.

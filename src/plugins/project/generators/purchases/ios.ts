@@ -1,7 +1,7 @@
 /**
  * @file project plugin generator — the purchases crate's Swift sources for iOS. Today only
  * `PurchasesStore.swift`, the StoreKit 2 logic, which knows nothing of Tauri so that the
- * StoreKit tests in `tests/ios/purchases/` compile this exact text into a small host app.
+ * StoreKit tests in `__tests__/ios/purchases/` compile this exact text into a small host app.
  * Not part of the generated crate yet: `generatePurchases` emits it once the iOS plugin class
  * and its Rust binding exist, and until then no app's output changes.
  */
@@ -18,8 +18,8 @@ const BUY_LIMIT_SECONDS = 120;
 /**
  * The native half of `__MOKU_NATIVE__.purchases` (shell contract v1) on StoreKit 2. Everything
  * lives on the main actor, so no state is shared between threads. A paid transaction is handed
- * to the page by `deliver` and stays unfinished until the game calls `finish`: whatever happens
- * in between, StoreKit gives it back on the next launch.
+ * to the page by `deliver` and stays unfinished until the game calls `finish`, so that StoreKit,
+ * by Apple's documentation, gives it back on the next launch.
  */
 export const PURCHASES_STORE_SWIFT = String.raw`// ${SHELL_GENERATED_NOTICE}
 import Foundation
@@ -74,7 +74,7 @@ final class PurchasesStore {
   private let confirm: Confirm
   private let buyLimit: TimeInterval
   /// Paid and not finished, as this run knows them. StoreKit's own unfinished list is not enough:
-  /// on iOS 27.0 its local test store shows only the newest of two (tests/ios/purchases).
+  /// on iOS 27.0 its local test store shows only the newest of two (__tests__/ios/purchases).
   private var held: [UInt64: Transaction] = [:]
   private var finished: Set<UInt64> = []
   /// Transactions the page has, or is being given right now.
@@ -173,13 +173,18 @@ final class PurchasesStore {
 
   /// One purchase from the product lookup to StoreKit's answer.
   private func purchase(_ store: String, wanted: () -> Bool) async -> Answer {
+    let settled = finished
     do {
       // The lookup can be slow offline: no payment sheet after buy has already answered.
       guard let product = try await Product.products(for: [store]).first, wanted() else {
         return .failed
       }
       switch try await confirm(product) {
-      case .success(let result): return receive(result) ? .purchased : .failed
+      case .success(let result):
+        // Until a finish is through, StoreKit answers a new buy with that old transaction. It is
+        // no new purchase: no money is taken and nothing would arrive.
+        let isNew = !settled.contains(result.unsafePayloadValue.id)
+        return receive(result) && isNew ? .purchased : .failed
       case .pending: return .pending
       case .userCancelled: return .cancelled
       @unknown default: return .failed
