@@ -102,24 +102,31 @@ function shellQuote(value: string): string {
 
 /**
  * The staging step of a Windows host, where tauri hands the command to `cmd`. Relative paths
- * keep it free of quotes, which would not survive the way there. A step that fails leaves
- * missing or stale files, and the check of the finished build refuses those.
+ * keep it free of quotes, which would not survive the way there, so a path that needs them is
+ * refused. The brackets keep an `a || b` web build one step of the chain.
  *
  * @param build - The configured `web.build` command.
  * @param dist - The absolute web build directory.
  * @param web - The absolute staged web folder.
  * @param cwd - The directory the command runs in.
  * @returns The before-build command for `cmd`.
+ * @throws {Error} `[native]` when a relative path holds a space or a character `cmd` reads.
  * @example
  * ```ts
  * stageOnWindows("bun run build", "C:\\app\\dist", "C:\\app\\web", "C:\\app");
- * // "bun run build && (if exist web rmdir /s /q web) && xcopy dist web\\ /e /h /i /q /y"
+ * // "(bun run build) && (if exist web rmdir /s /q web) && xcopy dist web\\ /e /h /i /q /y"
  * ```
  */
 function stageOnWindows(build: string, dist: string, web: string, cwd: string): string {
   const [from, to] = [dist, web].map(target => path.relative(cwd, target).replaceAll("/", "\\"));
+  const awkward = [from, to].find(target => /[\s"%&()<>^|]/.test(target ?? ""));
+  if (awkward !== undefined) {
+    throw new Error(
+      `[native] A Windows host cannot stage the web build: "${awkward}" has a space or a special character.\n  Rename the folder, or change web.dist or projectDir.`
+    );
+  }
   return [
-    build,
+    `(${build})`,
     `(if exist ${to} rmdir /s /q ${to})`,
     String.raw`xcopy ${from} ${to}\ /e /h /i /q /y`
   ].join(" && ");

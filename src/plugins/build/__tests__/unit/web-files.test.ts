@@ -143,6 +143,19 @@ describe("checkAndroidWebFiles", () => {
     );
   });
 
+  it.each([
+    "data/level.json.gz",
+    "notes~",
+    "CVS/x.txt"
+  ])("names the cause when Gradle kept %s out of an .apk (bug: the advice is to clean and build again, which never helps)", async file => {
+    await stage("index.html", file);
+    await write(APK, zipOf(["assets/web/index.html"]));
+
+    await expect(checkAndroidWebFiles(projectDir, false)).rejects.toThrow(
+      `misses ${file}: Gradle keeps such a name out of an .apk`
+    );
+  });
+
   it("checks the newest of two files with one name (bug: a leftover of an earlier build fails every later one)", async () => {
     const old = "app/build/outputs/apk/arm64/release/app-universal-release.apk";
     await stage("index.html");

@@ -105,7 +105,10 @@ describe("generateTauriConf", () => {
     expect(stagePhoneWebBuild(opts, "linux")).toContain(" && cp -RL '");
     const web = String.raw`.moku\tauri\src-tauri\gen\android\webassets\src\main\assets\web`;
     expect(stagePhoneWebBuild(opts, "win32")).toBe(
-      String.raw`bun run build && (if exist ${web} rmdir /s /q ${web}) && xcopy dist ${web}\ /e /h /i /q /y`
+      String.raw`(bun run build) && (if exist ${web} rmdir /s /q ${web}) && xcopy dist ${web}\ /e /h /i /q /y`
+    );
+    expect(() => stagePhoneWebBuild({ ...opts, dist: path.resolve("web build") }, "win32")).toThrow(
+      '[native] A Windows host cannot stage the web build: "web build"'
     );
   });
 

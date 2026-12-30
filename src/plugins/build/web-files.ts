@@ -31,6 +31,13 @@ const XCODE_SKIPS: ReadonlySet<string> = new Set([".DS_Store", ".git", ".hg", ".
 /** The one name the generated Gradle block leaves out (`project/mobile/web-pack.ts`). */
 const GRADLE_SKIPS: ReadonlySet<string> = new Set([".DS_Store"]);
 
+/**
+ * What Gradle's asset merger does to an `.apk` whatever the settings say, seen in a real build:
+ * it unpacks a `.gz` file and drops the ending, and leaves out `name~` and a `CVS` folder. An
+ * `.aab` pack does not go through it and keeps them.
+ */
+const GRADLE_DROPS = /\.gz$|~$|(?:^|\/)CVS\//i;
+
 /** The two phones, as the messages name them, and the names their packers leave out. */
 const PHONES = {
   ios: { label: "iOS", skips: XCODE_SKIPS },
@@ -129,6 +136,14 @@ function assertSameFiles(phone: Phone, staged: ReadonlySet<string>, inApp: reado
   const missing = [...staged].filter(file => !shipped.has(file));
   const stale = [...shipped].filter(file => !staged.has(file));
   if (missing.length === 0 && stale.length === 0) return;
+
+  // A name Gradle never lets into an .apk: building again would not help.
+  const dropped = missing.find(file => phone === "android" && GRADLE_DROPS.test(file));
+  if (dropped !== undefined) {
+    throw new Error(
+      `[native] The Android app misses ${dropped}: Gradle keeps such a name out of an .apk.\n  Give the file another name in the web build.`
+    );
+  }
 
   // A missing file is named first: it is what breaks the page.
   const [problem, files] =

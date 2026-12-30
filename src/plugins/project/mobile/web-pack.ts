@@ -37,7 +37,7 @@ const PACK_BUILD_FILE = [
  *   profile too). `tauri android dev` builds the debug type and reads its page from `devUrl`.
  * - `noCompress += ""` stores every file of an `.apk` raw, as a pack does by default.
  * - `ignoreAssetsPattern` replaces Android's default, which silently drops names such as
- *   `_folder`, `.file` and `file~`.
+ *   `_folder` and `.file`.
  *
  * @param eol - The line ending of the Gradle file.
  * @returns The marker-delimited block, without a trailing line ending.

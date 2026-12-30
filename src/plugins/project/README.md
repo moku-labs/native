@@ -1022,8 +1022,10 @@ android {
   Measured on a Redmi A5 with «A Memory Missing» (2026-12-29, 10 cold launches each): 22 art bundles
   loaded in 1.79 s, 1.95 s from a compressed pack, 2.16 s embedded. The price is room on the phone:
   905 MB of installed files, 685 MB compressed, 600 MB embedded.
-- **File names.** Android's packer drops `_folder`, `.file` and `file~` by default. The pattern
-  keeps them, and the build plugin compares the finished file with the staged folder by name.
+- **File names.** Android's packer drops `_folder` and `.file` by default, and the pattern keeps them.
+  On the way into an `.apk` Gradle also unpacks `.gz` files and drops `name~` and `CVS/`, whatever the
+  settings say; an `.aab` keeps all of these. The build plugin compares the finished file with the
+  staged folder by name, so a build that lost a file is refused, not shipped.
 
 ## Signing
 

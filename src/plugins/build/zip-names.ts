@@ -68,8 +68,10 @@ function entryNames(directory: Buffer): string[] | undefined {
     const nameLength = directory.readUInt16LE(at + 28);
     const rest = directory.readUInt16LE(at + 30) + directory.readUInt16LE(at + 32);
     const nameStart = at + ENTRY_LENGTH;
+    const next = nameStart + nameLength + rest;
+    if (next > directory.length) return undefined;
     names.push(directory.toString("utf8", nameStart, nameStart + nameLength));
-    at = nameStart + nameLength + rest;
+    at = next;
   }
   return names;
 }
