@@ -1,0 +1,27 @@
+{
+  "identifier": "4F2A9C11",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "1.99",
+      "familyShareable": false,
+      "internalID": "6A1B2C3D",
+      "localizations": [{ "description": "100 crystals", "displayName": "Crystals", "locale": "en_US" }],
+      "productID": "crystals.100",
+      "referenceName": "Crystals 100",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "7.99",
+      "familyShareable": false,
+      "internalID": "6A1B2C3E",
+      "localizations": [{ "description": "500 crystals", "displayName": "Crystals", "locale": "en_US" }],
+      "productID": "crystals.500",
+      "referenceName": "Crystals 500",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {},
+  "subscriptionGroups": [],
+  "version": { "major": 3, "minor": 0 }
+}
