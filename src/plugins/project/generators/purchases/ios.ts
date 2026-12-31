@@ -47,10 +47,11 @@ final class PurchasesStore {
     let displayPrice: String
   }
 
-  /// One paid transaction the game has not finished; since is in milliseconds.
+  /// One purchase the game has to know of; since is in milliseconds. Paid and not finished:
+  /// from the store, with its transaction. Waiting for a parent: from our journal, without one.
   struct Record: Equatable {
     let store: String
-    let transactionId: String
+    let transactionId: String?
     let since: Double
   }
 
@@ -73,6 +74,7 @@ final class PurchasesStore {
   private let deliver: Deliver
   private let confirm: Confirm
   private let buyLimit: TimeInterval
+  private let journal: PurchasesJournal
   /// Paid and not finished, as this run knows them. StoreKit's own unfinished list is not enough:
   /// on iOS 27.0 its local test store shows only the newest of two (__tests__/ios/purchases).
   private var held: [UInt64: Transaction] = [:]
@@ -82,15 +84,19 @@ final class PurchasesStore {
   /// Products StoreKit still owes an answer for, also after buy itself gave up waiting.
   private var unanswered: Set<String> = []
   private var isBuying = false
+  /// Products paid since their last payment sheet was opened.
+  private var paidSinceSheet: Set<String> = []
   private var updates: Task<Void, Never>?
   private var foreground: NSObjectProtocol?
 
   init(
     buyLimit: TimeInterval = ${BUY_LIMIT_SECONDS},
+    journal: PurchasesJournal,
     confirm: @escaping Confirm = PurchasesStore.confirmInScene,
     deliver: @escaping Deliver
   ) {
     self.buyLimit = buyLimit
+    self.journal = journal
     self.confirm = confirm
     self.deliver = deliver
   }
@@ -150,16 +156,21 @@ final class PurchasesStore {
     }
   }
 
-  /// Every paid transaction the game has not finished, the oldest first.
+  /// Every paid transaction the game has not finished, the oldest first, then every purchase that
+  /// waits for a parent.
   func records() async -> [Record] {
     await readUnfinished()
-    return held.values.sorted { $0.id < $1.id }.map { transaction in
+    let paid = held.values.sorted { $0.id < $1.id }.map { transaction in
       Record(
         store: transaction.productID,
         transactionId: String(transaction.id),
         since: transaction.purchaseDate.timeIntervalSince1970 * 1000
       )
     }
+    let waiting = journal.waiting.sorted { $0.key < $1.key }.map { store, since in
+      Record(store: store, transactionId: nil, since: since)
+    }
+    return paid + waiting
   }
 
   /// Tells Apple the game granted the transaction. One that is not there is finished already.
@@ -186,13 +197,17 @@ final class PurchasesStore {
         return .failed
       }
       let settled = finished
+      paidSinceSheet.remove(store)
       switch try await confirm(product) {
       case .success(let result):
         // Until a finish is through, StoreKit answers a new buy with that old transaction. It is
         // no new purchase: no money is taken and nothing would arrive.
         let isNew = !settled.contains(result.unsafePayloadValue.id)
         return receive(result) && isNew ? .purchased : .failed
-      case .pending: return .pending
+      case .pending:
+        // A quick approval can overtake this answer, and then nothing waits any more.
+        if !paidSinceSheet.contains(store) { journal.add(store) }
+        return .pending
       case .userCancelled: return .cancelled
       @unknown default: return .failed
       }
@@ -241,7 +256,11 @@ final class PurchasesStore {
       drop(transaction)
       return nil
     case .verified(let transaction):
-      if !finished.contains(transaction.id) { held[transaction.id] = transaction }
+      if !finished.contains(transaction.id) {
+        held[transaction.id] = transaction
+        paidSinceSheet.insert(transaction.productID)
+        journal.remove(transaction.productID)
+      }
       return transaction
     case .unverified(let transaction, let error):
       log.error("transaction \(transaction.id) refused: \(String(describing: error), privacy: .public)")
@@ -264,6 +283,49 @@ final class PurchasesStore {
       let taken = await deliver(transaction.productID, String(transaction.id))
       if !taken { pushed.remove(transaction.id) }
     }
+  }
+}
+
+/// Purchases that wait for a parent (Ask to Buy), by store id, with the time of the request in
+/// milliseconds. StoreKit answers "pending" once and never lists such a purchase, so without this
+/// file a restart would forget it. A paid transaction of the product ends the entry. A refusal is
+/// never told to the app: how long an entry counts is the game engine's rule, by its time.
+@MainActor
+final class PurchasesJournal {
+  private(set) var waiting: [String: Double] = [:]
+  private let file: URL
+  private let log = Logger(subsystem: "app.moku.purchases", category: "journal")
+
+  init(file: URL = PurchasesJournal.defaultFile) {
+    self.file = file
+    // No file yet is the usual case; an unreadable one is lost, and an entry only delays a buy.
+    guard let data = try? Data(contentsOf: file) else { return }
+    waiting = (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
+  }
+
+  func add(_ store: String) {
+    waiting[store] = Date().timeIntervalSince1970 * 1000
+    save()
+  }
+
+  func remove(_ store: String) {
+    guard waiting.removeValue(forKey: store) != nil else { return }
+    save()
+  }
+
+  private func save() {
+    do {
+      let directory = file.deletingLastPathComponent()
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try JSONEncoder().encode(waiting).write(to: file, options: .atomic)
+    } catch {
+      log.error("journal not saved: \(String(describing: error), privacy: .public)")
+    }
+  }
+
+  nonisolated static var defaultFile: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("moku-purchases/waiting.json")
   }
 }
 `;

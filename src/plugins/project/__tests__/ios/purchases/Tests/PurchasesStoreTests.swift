@@ -27,6 +27,7 @@ final class Page {
 final class PurchasesStoreTests: XCTestCase {
   private var session: SKTestSession!
   private var page: Page!
+  private var journalFile: URL!
 
   override func setUp() async throws {
     session = try SKTestSession(configurationFileNamed: "Products")
@@ -36,6 +37,8 @@ final class PurchasesStoreTests: XCTestCase {
     // The clearing reaches StoreKit's cache late and would take the test's first purchase along.
     try await Task.sleep(nanoseconds: 1_000_000_000)
     page = Page()
+    journalFile = FileManager.default.temporaryDirectory
+      .appendingPathComponent("\(UUID().uuidString)/waiting.json")
   }
 
   override func tearDown() async throws {
@@ -47,8 +50,13 @@ final class PurchasesStoreTests: XCTestCase {
     confirm: PurchasesStore.Confirm? = nil
   ) -> PurchasesStore {
     let deliver: PurchasesStore.Deliver = { [page] in page!.take($0, $1) }
-    guard let confirm else { return PurchasesStore(buyLimit: buyLimit, deliver: deliver) }
-    return PurchasesStore(buyLimit: buyLimit, confirm: confirm, deliver: deliver)
+    // Read from the file every time, as after a restart of the app.
+    let journal = PurchasesJournal(file: journalFile)
+    guard let confirm else {
+      return PurchasesStore(buyLimit: buyLimit, journal: journal, deliver: deliver)
+    }
+    return PurchasesStore(
+      buyLimit: buyLimit, journal: journal, confirm: confirm, deliver: deliver)
   }
 
   /// Pays for a product past every PurchasesStore, as if in an earlier run of the app.
@@ -92,7 +100,7 @@ final class PurchasesStoreTests: XCTestCase {
     XCTAssertEqual(paid.first?.transactionId, page.pushes.first?.transactionId)
     XCTAssertEqual(paid.first?.since ?? 0, before, accuracy: 60_000)
 
-    await store.finish(try XCTUnwrap(paid.first).transactionId)
+    await store.finish(try XCTUnwrap(paid.first?.transactionId))
     let left = await store.records()
     XCTAssertEqual(left, [])
     // Apple's side too: StoreKit answers a buy with the old transaction until that one is finished.
@@ -113,7 +121,7 @@ final class PurchasesStoreTests: XCTestCase {
     let small = try XCTUnwrap(paid.first { $0.store == "crystals.100" })
 
     await store.finish("999999")
-    await store.finish(small.transactionId)
+    await store.finish(try XCTUnwrap(small.transactionId))
 
     let left = await store.records()
     XCTAssertEqual(left.map(\.store), ["crystals.500"])
@@ -125,8 +133,8 @@ final class PurchasesStoreTests: XCTestCase {
     try await expectPushes(1)
 
     let later = await makeStore().records()
-    XCTAssertEqual(later.map(\.transactionId), page.pushes.map(\.transactionId))
-    await makeStore().finish(try XCTUnwrap(later.first).transactionId)
+    XCTAssertEqual(later.map(\.transactionId), page.pushes.map { $0.transactionId })
+    await makeStore().finish(try XCTUnwrap(later.first?.transactionId))
 
     let left = await makeStore().records()
     XCTAssertEqual(left, [])
@@ -142,7 +150,7 @@ final class PurchasesStoreTests: XCTestCase {
     }
     _ = await store.buy("crystals.100")
     let paid = await store.records()
-    let id = try XCTUnwrap(paid.first).transactionId
+    let id = try XCTUnwrap(paid.first?.transactionId)
 
     for await result in Transaction.unfinished { replay = .success(result) }
     XCTAssertNotNil(replay)
@@ -160,7 +168,7 @@ final class PurchasesStoreTests: XCTestCase {
     page.isReady = false
     _ = await store.buy("crystals.100")
     let paid = await store.records()
-    let id = try XCTUnwrap(paid.first).transactionId
+    let id = try XCTUnwrap(paid.first?.transactionId)
 
     try session.refundTransaction(identifier: try XCTUnwrap(UInt(id)))
     try await Task.sleep(nanoseconds: 1_500_000_000)
@@ -228,7 +236,7 @@ final class PurchasesStoreTests: XCTestCase {
 
     try await expectPushes(1)
     let records = await store.records()
-    XCTAssertEqual(records.map(\.transactionId), page.pushes.map(\.transactionId))
+    XCTAssertEqual(records.map(\.transactionId), page.pushes.map { $0.transactionId })
   }
 
   // Bug: a second sheet for a product that is paid and waiting, whose "purchase" brings nothing.
@@ -247,12 +255,93 @@ final class PurchasesStoreTests: XCTestCase {
     try await expectPushes(2)
     XCTAssertEqual(page.pushes.first, page.pushes.last)
 
-    await store.finish(try XCTUnwrap(page.pushes.first).transactionId)
+    await store.finish(try XCTUnwrap(page.pushes.first?.transactionId))
     let next = await store.buy("crystals.100")
     XCTAssertEqual(next, .purchased)
     XCTAssertEqual(sheets, 1)
     try await expectPushes(3)
     XCTAssertNotEqual(page.pushes.first, page.pushes.last)
+  }
+
+  // Bug: the shop forgets after a restart that a parent was asked, or keeps saying "waiting" after
+  // the parent paid, or the approved purchase never arrives.
+  func testAskToBuyIsRememberedUntilTheParentApproves() async throws {
+    session.askToBuyEnabled = true
+    let asked = Date().timeIntervalSince1970 * 1000
+
+    let answer = await makeStore().buy("crystals.100")
+    XCTAssertEqual(answer, .pending)
+
+    let store = makeStore()
+    store.start()
+    let waiting = await store.records()
+    XCTAssertEqual(waiting.map(\.store), ["crystals.100"])
+    XCTAssertEqual(waiting.map(\.transactionId), [nil])
+    XCTAssertEqual(waiting.first?.since ?? 0, asked, accuracy: 60_000)
+    try await expectPushes(0)
+
+    let request = try XCTUnwrap(session.allTransactions().first)
+    try session.approveAskToBuyTransaction(identifier: request.identifier)
+    try await expectPushes(1)
+
+    let paid = await store.records()
+    XCTAssertEqual(paid.map(\.transactionId), page.pushes.map { $0.transactionId })
+    XCTAssertEqual(PurchasesJournal(file: journalFile).waiting, [:])
+
+    // The next request is a new one, whatever was paid before it.
+    await store.finish(try XCTUnwrap(paid.first?.transactionId))
+    let next = await store.buy("crystals.100")
+    XCTAssertEqual(next, .pending)
+    XCTAssertEqual(Array(PurchasesJournal(file: journalFile).waiting.keys), ["crystals.100"])
+  }
+
+  // Bug: the approval arrives before the answer "pending", and the paid product waits for a day.
+  func testAnApprovalFasterThanTheAnswerLeavesNoWaiting() async throws {
+    let store = makeStore { [page] product in
+      _ = try await PurchasesStore.confirmInScene(product)
+      NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+      for _ in 0..<50 where page!.pushes.isEmpty { try await Task.sleep(nanoseconds: 100_000_000) }
+      return .pending
+    }
+    store.start()
+
+    let answer = await store.buy("crystals.100")
+
+    XCTAssertEqual(answer, .pending)
+    try await expectPushes(1)
+    XCTAssertEqual(PurchasesJournal(file: journalFile).waiting, [:])
+  }
+
+  // Bug: any purchase ends the waiting of every product, and the player asks the parent twice.
+  func testAPurchaseEndsOnlyItsOwnWaiting() async throws {
+    // The waiting comes from the confirm step: the local store of iOS 27.0 lists an unapproved
+    // purchase as paid once anything else is bought. It does so for a refused one too, against
+    // Apple's documentation, so a refusal is not tested here.
+    let store = makeStore { product in
+      if product.id == "crystals.100" { return .pending }
+      return try await PurchasesStore.confirmInScene(product)
+    }
+    _ = await store.buy("crystals.100")
+
+    let answer = await store.buy("crystals.500")
+    XCTAssertEqual(answer, .purchased)
+
+    let records = await store.records()
+    XCTAssertEqual(records.map(\.store), ["crystals.500", "crystals.100"])
+    XCTAssertNil(records.last?.transactionId)
+  }
+
+  // Bug: a file cut short by a crash breaks the shop for good.
+  func testADamagedJournalIsReplaced() async throws {
+    try FileManager.default.createDirectory(
+      at: journalFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("{\"crystals".utf8).write(to: journalFile)
+    session.askToBuyEnabled = true
+
+    let answer = await makeStore().buy("crystals.100")
+
+    XCTAssertEqual(answer, .pending)
+    XCTAssertEqual(Array(PurchasesJournal(file: journalFile).waiting.keys), ["crystals.100"])
   }
 
   // Bug: closing the sheet shows an error, or an error looks like a closed sheet.
