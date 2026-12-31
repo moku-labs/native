@@ -37,5 +37,5 @@ done
 kill "$PID" 2>/dev/null || true
 wait "$PID" 2>/dev/null || true
 
-grep -E "error:|MEASURE|Test Case .*(passed|failed)|Test Suite '(Selected|All) tests' (passed|failed)" "$LOG" || true
+grep -E "error:|Test Case .*(passed|failed|skipped)|Test Suite '(Selected|All) tests' (passed|failed)" "$LOG" || true
 grep -qE "Test Suite '(Selected|All) tests' passed" "$LOG"

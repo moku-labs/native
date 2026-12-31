@@ -173,12 +173,19 @@ final class PurchasesStore {
 
   /// One purchase from the product lookup to StoreKit's answer.
   private func purchase(_ store: String, wanted: () -> Bool) async -> Answer {
-    let settled = finished
     do {
+      // Paid already and not granted yet: StoreKit would answer with that same transaction.
+      await readUnfinished()
+      if let owned = held.values.first(where: { $0.productID == store }) {
+        push(owned)
+        return .purchased
+      }
+
       // The lookup can be slow offline: no payment sheet after buy has already answered.
       guard let product = try await Product.products(for: [store]).first, wanted() else {
         return .failed
       }
+      let settled = finished
       switch try await confirm(product) {
       case .success(let result):
         // Until a finish is through, StoreKit answers a new buy with that old transaction. It is
@@ -225,10 +232,14 @@ final class PurchasesStore {
   }
 
   /// Keeps a verified transaction until finish. An unverified one is neither delivered nor
-  /// finished, and one finished in this run is not taken back from a list that lags behind.
+  /// finished, one finished in this run is not taken back from a list that lags behind, and one
+  /// Apple refunded is dropped.
   @discardableResult
   private func hold(_ result: VerificationResult<Transaction>) -> Transaction? {
     switch result {
+    case .verified(let transaction) where transaction.revocationDate != nil:
+      drop(transaction)
+      return nil
     case .verified(let transaction):
       if !finished.contains(transaction.id) { held[transaction.id] = transaction }
       return transaction
@@ -236,6 +247,13 @@ final class PurchasesStore {
       log.error("transaction \(transaction.id) refused: \(String(describing: error), privacy: .public)")
       return nil
     }
+  }
+
+  /// Forgets a refunded transaction and finishes it, or StoreKit would list it for ever.
+  private func drop(_ transaction: Transaction) {
+    held[transaction.id] = nil
+    finished.insert(transaction.id)
+    Task { await transaction.finish() }
   }
 
   /// Gives a transaction to the page once per run. StoreKit repeats itself: the same purchase can
