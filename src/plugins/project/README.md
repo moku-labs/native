@@ -27,7 +27,7 @@ Two additions reach past packaging. The `shell` capability generates a small Tau
 crate, `tauri-plugin-moku-shell`, that installs the page contract
 [`globalThis.__MOKU_NATIVE__` v1](#page-contract-v1) (Android: display rate, thermal state,
 safe-area insets, device; iOS: the device alone, read in Rust); the `purchases` capability adds a second crate,
-`tauri-plugin-moku-purchases` (Play Billing 8, Android), behind its `purchases` member. And the [build profiles](#build-profiles) shape the test builds: `debug`
+`tauri-plugin-moku-purchases` (Play Billing 8 on Android, StoreKit 2 on iOS), behind its `purchases` member. And the [build profiles](#build-profiles) shape the test builds: `debug`
 patches the Android tree for an on-device build that installs next to the store app, and opens
 an iOS build to the editor and Safari Web Inspector; `dev` is the store build a tester installs.
 
@@ -82,7 +82,7 @@ namespaced API slice does.
 | `mobile/marked-block.ts` | one marker-delimited block in a Gradle file: written once, then replaced in place |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
-| `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
+| `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8, StoreKit 2): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `ios.ts` (the Swift package: the StoreKit logic and the plugin class), `index.ts` (orchestration) |
 | `generators/notification/*.ts` | the vendored notification plugin crate: `index.ts` (orchestration), `embed.ts` (`embedVendor`, reads `vendor/tauri-plugin-notification` into text), `vendored.ts` (**generated**, the crate as `VENDORED_FILES`; never edit it, run `bun run vendor:notification`) |
 | `notification-icon.ts` | the Android small notification icon: the read of its source with the PNG check (the drawable name `moku_notification_icon` / `NOTIFICATION_ICON_NAME` and the file location `NOTIFICATION_ICON_FILE` live in `layout.ts`) |
 | `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases, notification) is linked into `gen/android`, by the crate's directory path |
@@ -110,7 +110,7 @@ namespaced API slice does.
 | `src-tauri/Info.ios.plist` | `generators/sidecar.ts` | iOS only, always written: any capability `sidecarPlist`, then `CFBundleDevelopmentRegion` (the first tag) and `CFBundleLocalizations` from `app.localizations`, then `ios.infoPlist`, then the debug profile's two keys, then the orientation lock, a later entry winning a shared key; an empty `<dict>` when nothing contributes |
 | `placeholder-icon.png` | `icon.ts` | embedded 1024x1024 PNG, written only when `app.icon` is unset |
 | `plugins/moku-shell/**` | `generators/shell/*.ts` | only when `shell` is composed for the target: the `tauri-plugin-moku-shell` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `src/page.js`, `permissions/default.toml`) and its Android module (`android/build.gradle.kts`, manifest, R8 rules, `MokuShellPlugin.kt`, the per-profile `MokuShellProfile.kt`). The tree is the same for iOS (`android/**` is written there too and ignored off Android; `Cargo.toml` carries `libc` for the device read, `src/lib.rs` has `#[cfg(test)]` tests of its pure helpers that `cargo test` runs on the host) |
-| `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed (android): the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and its Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
+| `plugins/moku-purchases/**` | `generators/purchases/*.ts` | only when `purchases` is composed: the `tauri-plugin-moku-purchases` crate (`Cargo.toml` with `links`, `build.rs`, `src/lib.rs`, `permissions/default.toml`; no page script) and the native side of the target alone: on iOS the Swift package (`ios/Package.swift`, `ios/Sources/PurchasesStore.swift`, `ios/Sources/MokuPurchasesPlugin.swift`), on android the Android module (`android/build.gradle.kts` with `com.android.billingclient:billing-ktx:8.0.0`, an empty manifest, R8 rules, `MokuPurchasesPlugin.kt`) |
 | `plugins/notification/**` | `generators/notification/*.ts` | only when `notification` is composed, on every target: the vendored `tauri-plugin-notification` crate (Rust, Kotlin, Swift, `build.rs`, the permission files, both licences), embedded from `vendor/` |
 | `plugins/notification/android/src/main/res/drawable-nodpi/moku_notification_icon.png` | `api.ts` with `notification-icon.ts` | android only, with `notification` composed: the Android small icon, written as bytes (the generators are string-only), from `capabilities.notification.icon` or the app icon source |
 
@@ -127,7 +127,7 @@ With `purchases`, `Cargo.toml` gains `tauri-plugin-moku-purchases = { path = "..
 `lib.rs` gains `.plugin(tauri_plugin_moku_purchases::init())`, the capability file gains
 `moku-purchases:default`, and the shell crate comes too (see the registry below). Its
 `build.rs`, `default.toml` and handler come from one list of four commands (`products`, `buy`,
-`records`, `finish`); `lib.rs` forwards the page's `transactionId` to Kotlin under that same key.
+`records`, `finish`); `lib.rs` forwards the page's `transactionId` to Kotlin or Swift under that same key.
 
 Every generated `Cargo.toml`, on every target and in every profile, carries a release profile
 that trades compile time for a smaller library. Its last line is `strip = true` on every target
@@ -693,7 +693,7 @@ page keeps the commands the agent calls.
 | `res/values/strings.xml` | `app_name` and `main_activity_title` become `"<app.name> (debug)"`, escaped for aapt2 (`\'`, `\"`, `\\`, a leading `\@`/`\?`, `&amp;`, `&lt;`), after a `<!-- moku:native debug name <n> … -->` comment that keeps the original lines and the count `n` of renamed lines after it (a multi-line element is renamed onto one line) | touched only when that comment is there: the original lines come back. A tree never built in debug is not even written |
 | `res/xml/network_security_config.xml` | written, first line `<!-- moku:native debug profile -->`, `<base-config cleartextTrafficPermitted="true" />`: cleartext to every host, so `ws://` reaches the editor over `adb reverse` and on the LAN (Decision D4b). A hand-made config it replaces is kept inside it (base64, `<!-- moku:native kept file … -->`), with a `ctx.log.warn` | a moku config is undone: the hand-made file it replaced is written back byte for byte, or the file is deleted when there was none. A config this plugin did not write is left alone, with a `ctx.log.warn` (Decision D4) |
 | `<application android:networkSecurityConfig>` | `"@xml/network_security_config"`; a previous value is kept in the moku config (`<!-- moku:native kept attribute … -->`) | restored to that previous value, or removed when there was none. Next to a config this plugin did not write, left alone |
-| the shell | composed even when `system` does not name it | only when `system` names it |
+| the shell | composed even when `system` does not name it | only when `system` names it or `purchases` |
 | the page | `build.profile === "debug"`, console forwarded to logcat, WebView debugging on, `share` present | `build.profile === "release"`, console untouched, no `share` |
 
 Line endings follow the patched file (CRLF included). The debug label and the restore both
@@ -740,8 +740,8 @@ The shell's init script runs before page scripts, in the main frame (Tauri 2.12 
 plugin init scripts there only; an iframe may lack `__TAURI_INTERNALS__` anyway), and installs
 a frozen `globalThis.__MOKU_NATIVE__`. A browser or an app without the shell has none, and an
 engine that finds none keeps its old behaviour. A second run in the same frame is a no-op.
-Android IPC goes through `window.__TAURI_INTERNALS__.invoke`, present in every Tauri page; iOS
-makes no IPC call at all.
+Android IPC goes through `window.__TAURI_INTERNALS__.invoke`, present in every Tauri page; on
+iOS only the `purchases` member makes an IPC call.
 
 **The device.** `device` is a frozen `{ model, manufacturer, sdk, ramGb }` from the first page
 script on, never `null`; a field is `null` when it could not be read. The crate's Rust reads it
@@ -767,11 +767,12 @@ only then, after `ready`. A page detects the synchronous device with
 additive under `version: 1`: `device` is never `null` on a new shell.
 
 **iOS.** The contract is minimal: a frozen `{ version: 1, platform: "ios", build, device, ready }`
-and nothing else. `ready` is already resolved. There is no `display`, `thermal`, `insets`,
-`share` or `purchases`, no `__MOKU_NATIVE_PUSH__`, no console forwarding and no IPC (the crate
-has no Kotlin side on iOS), so the engine does not take iOS for a full shell.
+and nothing else. `ready` is already resolved. There is no `display`, `thermal`, `insets` or
+`share`, no console forwarding and no IPC (the shell crate has no native side on iOS), so the
+engine does not take iOS for a full shell. With `purchases` composed the page also gets the
+`purchases` member below and `__MOKU_NATIVE_PUSH__`, which handles the `purchase` push alone.
 
-The rest of this section is the Android contract.
+The rest of this section is the Android contract; `purchases` is the same on both.
 
 ```ts
 type MokuNative = {
@@ -801,9 +802,9 @@ type MokuNative = {
     records(): Promise<{
       store: string;
       state: "purchased" | "pending";
-      transactionId: string; // the Play purchase token
-      since: number; // purchaseTime, ms since epoch
-      source: "store";
+      transactionId: string | null; // the Play purchase token, the App Store transaction id; null in the journal
+      since: number; // when it was bought or asked for, ms since epoch
+      source: "store" | "journal"; // "journal": iOS, a purchase that waits for a parent
     }[]>;
     finish(transactionId: string, kind: "consumable" | "once"): Promise<void>;
   };
@@ -820,8 +821,8 @@ type MokuNative = {
   shell writes them to `cacheDir/moku-share/<name>` and opens the share sheet.
 - In the debug profile, `console.log|info|warn|error|debug` still run and also reach logcat
   under the tag `moku-page` (arguments stringified, objects as JSON, at most 4000 characters).
-- `purchases` exists only when the `purchases` capability is composed (the generator bakes
-  `PURCHASES = true` into the page script); without it there is no member and
+- `purchases` exists only when the `purchases` capability is composed (on Android the generator bakes
+  `PURCHASES = true` into the page script, on iOS it adds the member itself); without it there is no member and
   `@moku-labs/game` answers `null`. Each call goes to `plugin:moku-purchases|<command>` and
   unwraps the crate's answer (`.items`, `.answer`, `.records`; `finish` resolves `undefined`).
   On Play Billing 8: `buy` answers from the purchases listener (`PURCHASED` → `purchased`,
@@ -831,6 +832,22 @@ type MokuNative = {
   one is not listed by Play). `finish` consumes a `consumable` and acknowledges a `once`
   product; `ITEM_NOT_OWNED` counts as finished. Pending purchases are accepted
   (`enableOneTimeProducts`). No receipt verification.
+  On StoreKit 2 (iOS 15 and later): `buy` answers from Apple's sheet, or `failed` after 120
+  seconds without an answer; a purchase paid later still arrives as a push. Buying a
+  product again that is paid but not finished answers `purchased` with no second sheet, and with
+  no second push when the page already took the first one: read it from `records`. After a
+  relaunch every unfinished purchase is pushed again. `records` lists the verified
+  transactions nobody finished, and the purchases that wait for a parent (Ask to Buy), which the
+  app keeps in `Application Support/moku-purchases/waiting.json` because StoreKit does not list
+  them. A refusal is never told to the app. A refunded purchase leaves `records`. `finish` ends a
+  `consumable` and a `once` product the same way. Unverified transactions are refused.
+- **The iOS side is proven only in Apple's local test store**, on the iOS 27.0 Simulator
+  (`__tests__/ios/purchases/run.sh` and `chain.sh`, by hand), not in the sandbox and not on a real
+  iPhone. That store hands over a declined Ask to Buy and an interrupted purchase as paid,
+  against Apple's documentation. Both must pass a sandbox check before any sale.
+- **An empty `products` answer is not "nothing is sold here".** Right after an install on iOS the
+  store can answer with no products, and the next request finds them (seen in the Simulator). A
+  page asks again, and shows that it is loading rather than an empty shop.
 - **Do not turn on multi-quantity in Play Console.** The shell does not read `quantity`: one
   purchase is one unit, so a player who buys three gets one.
 - **Kind `once` is not ready yet.** Play keeps listing an acknowledged purchase, and `records`
@@ -844,7 +861,7 @@ type MokuNative = {
 |---|---|
 | `insets` (status bars and cutout for top/left/right, navigation bars and cutout for bottom, in dp) | `--moku-device-safe-top`, `--moku-device-safe-right`, `--moku-device-safe-bottom`, `--moku-device-safe-left` (`<n>px`) on `document.documentElement.style`, `insets.current` updated, then `moku-native:insets` dispatched on `window` with the insets as `detail` |
 | `thermal` (every thermal status change, API 29+) | `moku-native:thermal` dispatched on `window`, `detail` = the full thermal reading |
-| `purchase` (a purchase seen as `PURCHASED`: by the listener, an already-owned buy, or the `onResume` query; once per token per process) | `moku-native:purchase` dispatched on `window`, `detail` = `{ store, transactionId }` |
+| `purchase` (a purchase seen as paid: by the listener, an already-owned buy, or the query on return to the foreground; once per token per process, on iOS again after a push no page took) | `moku-native:purchase` dispatched on `window`, `detail` = `{ store, transactionId }` |
 
 The script also asks for the last insets once at start, so a push that came before it is not
 lost. Pages read them as
@@ -1176,7 +1193,7 @@ This plugin has no per-plugin config — it reads global config only (`ctx.globa
 | `app.localizations` | not a non-empty array; an item that is not a string matching `^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$` — it becomes a folder name and XML text; a tag listed twice, case ignored |
 | `web.build` / `web.devCommand` / `web.devUrl` / `web.dist` | missing |
 | `signing.android.keystorePasswordEnv` / `keyPasswordEnv` | not a POSIX env-var NAME — it lands raw inside a Kotlin `System.getenv("…")` |
-| `signing.apple.iosMinimumSystemVersion` | not `MAJOR.MINOR[.PATCH]` — it lands raw in `project.yml` and `project.pbxproj` |
+| `signing.apple.iosMinimumSystemVersion` | not `MAJOR.MINOR[.PATCH]` — it lands raw in `project.yml` and `project.pbxproj`; or below 15.0 while `purchases` is in `config.system`, whatever the targets |
 | `ios.privacyManifest` | not an absolute path |
 | `ios.infoPlist` | any value, nested too, that is not a string, boolean, array or plain object — it would render as an empty `<dict>`; the error names the dotted key |
 | `projectDir` | resolving outside the project (the same rule as the clean guard) |
@@ -1206,7 +1223,7 @@ reported before anything is generated, not at clean time.
 | `haptics` | mobile only (ios/android) | crate + npm package + Rust init | `haptics:allow-impact-feedback`, `haptics:allow-notification-feedback`, `haptics:allow-selection-feedback`, `haptics:allow-vibrate` | high |
 | `opener` | all 5 | crate + npm package + Rust init | `opener:allow-open-url`, `opener:allow-default-urls` | high |
 | `shell` | android (full) and ios (device read and minimal contract only, E24) | **generated local crate** `tauri-plugin-moku-shell` (`localCrate`, linked by path) + Rust init, no npm package | `moku-shell:default` | medium |
-| `purchases` | android only (iOS later) | **generated local crate** `tauri-plugin-moku-purchases` (`localCrate`, Play Billing 8) + Rust init, no npm package | `moku-purchases:default` | medium |
+| `purchases` | ios/android | **generated local crate** `tauri-plugin-moku-purchases` (`localCrate`, Play Billing 8, StoreKit 2) + Rust init, no npm package | `moku-purchases:default` | medium |
 
 `tray` names five permissions because a tray is not just the tray: the icon goes through
 `Image`, the menu through `Menu`, and `@moku-labs/system` defaults the icon to
@@ -1241,21 +1258,23 @@ needs no manifest entry: the plugin merges `android.permission.VIBRATE` itself.
 
 `shell` is composed like every capability, by naming it in `config.system`
 (`system: [{ name: "shell" }]`); `capabilities.shell` is its empty parameter object and
-composes nothing on its own. The one exception is the debug profile, which composes the shell
-on android even unnamed (console forwarding and WebView debugging live there; iOS gets the
-shell only when `system` names it). A row carries
+composes nothing on its own. Two things compose the shell even unnamed: the debug profile on
+android (console forwarding and WebView debugging live there), and `purchases` on both phones.
+A row carries
 `crate` + `crateRange` or `localCrate`, never both; local crate rows are not all without an
 npm package: `notification` has one (`@tauri-apps/plugin-notification`, `^2`), and doctor's
 npm-vs-crate skew check skips every row without a `crate`. The row composes on android and
 ios, and is filtered out on desktop like any platform-limited row (no `__MOKU_NATIVE__`
-there). On iOS the page gets the minimal contract only; see [Page contract v1](#page-contract-v1).
+there). On iOS the page gets the minimal contract; see [Page contract v1](#page-contract-v1).
 
-`purchases` adds in-app purchases on Android: the dependency
+`purchases` adds in-app purchases. On iOS: a Swift package over StoreKit 2, with no entitlement,
+`Info.plist` key or privacy manifest entry of its own; a minimum iOS below 15.0 is refused at
+`createApp`. On Android: the dependency
 `com.android.billingclient:billing-ktx:8.0.0` (pinned exactly; Play accepts Billing 8 for
 updates until 2027-08-31), and the `com.android.vending.BILLING` permission, which the billing
 AAR merges into the manifest by itself. Its page side is `__MOKU_NATIVE__.purchases` in the
-shell's page script, so composing `purchases` on android composes the shell too, in every
-profile, and a config that names both gets one shell. On iOS both rows are filtered out.
+shell's page script, so composing `purchases` composes the shell too, in every
+profile, and a config that names both gets one shell. On desktop both rows are filtered out.
 
 `tray` and `back` are the reason every plugin-shaped field on `RegistryRow` is optional while
 `cargoFeatures` is required: one is a core Tauri feature flag, the other core permissions

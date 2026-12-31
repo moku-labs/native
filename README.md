@@ -99,7 +99,7 @@ Each `build.run({ target })` walks the phase pipeline `scaffold → codegen → 
 
 ### The composition is the contract
 
-`config.system` is a name-only array — `ReadonlyArray<{ name: string }>` — and that one list drives the whole packaging surface. The `project` plugin resolves each name against its capability registry (`store`, `notification`, `clipboard-manager`, `tray`, `deep-link`, `back`, `haptics`, `opener`, `shell`) into a `ResolvedCapability`: npm package + crate ranges, Rust init line, capability permissions, per-platform applicability, and conf fragments. Unknown names fail at composition time, not at build time. The mobile permission surface is conf-only by verified design — the official Tauri plugins self-merge their own manifest needs — so no permission XML is patched at all. The one XML the packager does write is presentation: the `app.orientation` lock, as `Info.ios.plist` keys and an attribute on the Android main activity.
+`config.system` is a name-only array — `ReadonlyArray<{ name: string }>` — and that one list drives the whole packaging surface. The `project` plugin resolves each name against its capability registry (`store`, `notification`, `clipboard-manager`, `tray`, `deep-link`, `back`, `haptics`, `opener`, `shell`, `purchases`) into a `ResolvedCapability`: npm package + crate ranges, Rust init line, capability permissions, per-platform applicability, and conf fragments. Unknown names fail at composition time, not at build time. The mobile permission surface is conf-only by verified design — the official Tauri plugins self-merge their own manifest needs — so no permission XML is patched at all. The one XML the packager does write is presentation: the `app.orientation` lock, as `Info.ios.plist` keys and an attribute on the Android main activity.
 
 ### The shell: a page bridge on Android
 
@@ -114,7 +114,15 @@ Each `build.run({ target })` walks the phase pipeline `scaffold → codegen → 
 | `build` | `{ profile: "release" \| "debug", id }` — baked in at generate time. |
 | `share(file)` | Debug builds only: writes the bytes to the app cache and opens the share sheet. |
 
-The shell is **Android only** for now — on iOS the row is filtered out like any platform-limited row, so a browser, iOS, or an app without the shell has no `__MOKU_NATIVE__` and the page keeps its fallback. `capabilities.shell` is its empty parameter object and composes nothing on its own. The full contract is in the [`project` README](./src/plugins/project/README.md#page-contract-v1).
+The table is the Android contract. On iOS the page gets a minimal one: `version`, `platform`, `build`, `device`, `ready`, and `purchases` when it is composed. A browser, a desktop app, or an app without the shell has no `__MOKU_NATIVE__` and the page keeps its fallback. `capabilities.shell` is its empty parameter object and composes nothing on its own. The full contract is in the [`project` README](./src/plugins/project/README.md#page-contract-v1).
+
+### In-app purchases
+
+Name `purchases` in `config.system`, and the page gets `__MOKU_NATIVE__.purchases` (`products`, `buy`, `records`, `finish`) and a `moku-native:purchase` event for every paid purchase: Play Billing 8 on Android, StoreKit 2 on iOS. It composes the shell by itself. iOS needs version 15.0 or later, and a lower `signing.apple.iosMinimumSystemVersion` is refused at `createApp`.
+
+> **Do not sell on iOS yet.** The iOS side is proven only in Apple's local StoreKit test store, on the iOS 27.0 Simulator. It has never run in Apple's sandbox or on a real iPhone. The local store hands over a purchase that a parent **declined**, and one that was **interrupted**, as paid ones, against Apple's documentation. Both must pass a check in the sandbox before any sale: if the sandbox does the same, the app would give goods nobody paid for.
+
+The details are in the [`project` README](./src/plugins/project/README.md#page-contract-v1).
 
 ### The launch still on Android
 
@@ -213,7 +221,7 @@ The substantive surface is **global** `Config` — every plugin reads it via `ct
 | `web.dist` | `string` | `"dist"` | Web build output, resolved from `web.cwd` and rebased onto `src-tauri`. |
 | `web.cwd` | `string?` | unset → the process cwd | Root of the web package — monorepo layouts. Everything web-shaped resolves from here. |
 | `system` | `ReadonlyArray<{ name: string }>` | `[]` | The composed system plugins — the shared cross-team contract. Unknown names throw at init. |
-| `capabilities` | `Partial<CapabilityConfigMap>` | `{}` | Per-capability packaging parameters, keyed `store`, `notification`, `clipboard-manager`, `tray`, `deep-link`, `back`, `haptics`, `opener`, `shell`. `deep-link` requires `{ mode: "scheme", scheme: string }`; `notification` takes an optional `{ icon?: string }` (the Android small icon, a PNG path); the others take none (`shell: {}` composes nothing alone — name it in `system`). |
+| `capabilities` | `Partial<CapabilityConfigMap>` | `{}` | Per-capability packaging parameters, keyed `store`, `notification`, `clipboard-manager`, `tray`, `deep-link`, `back`, `haptics`, `opener`, `shell`, `purchases`. `deep-link` requires `{ mode: "scheme", scheme: string }`; `notification` takes an optional `{ icon?: string }` (the Android small icon, a PNG path); the others take none (`shell: {}` composes nothing alone — name it in `system`). |
 | `targets` | `readonly Target[]` | `hostTargets(process.platform)` | The host's own desktop target (`darwin`→`macos`, `win32`→`windows`, `linux`→`linux`). **Mobile is opt-in**: name `ios`/`android` explicitly. |
 | `projectDir` | `string` | `".moku/tauri"` | Generated Tauri project root (contains `src-tauri/`). Gitignored build output. |
 | `outDir` | `string` | `"dist-native"` | Installer delivery root — `collect` copies finished artifacts to `outDir/<target>/`. |
@@ -320,7 +328,7 @@ await native.cli.build({ target: "android", debug: true });
 | Launcher name | `<app.name> (debug)` | `app.name` |
 | Signing | the SDK debug keystore, `~/.android/debug.keystore`, alias `androiddebugkey` | `signing.android` |
 | Network | cleartext allowed (generated network security config) | platform default |
-| `shell` | composed even when `system` does not name it | only when `system` names it |
+| `shell` | composed even when `system` does not name it | only when `system` names it or `purchases` |
 | Page | `__MOKU_NATIVE__.build.profile === "debug"`, `console.*` also forwarded to logcat under the tag `moku-page`, WebView debugging on, `share` present | `build.profile === "release"`, none of these |
 | Delivered to | `<outDir>/android-debug/` | `<outDir>/android/` |
 
@@ -484,7 +492,7 @@ bun run validate           # publint + are-the-types-wrong (publish readiness)
 ## Development
 
 - **Adding a plugin** — create `src/plugins/<name>/` with `index.ts` (the `createPlugin` call), `types.ts`, and an API factory; register the instance in `src/index.ts`'s plugin array and re-export it from `src/plugins/index.ts`. Consumer apps can also author their own plugins with the exported `createPlugin` and pass them to `createApp({ plugins: [...] })`.
-- **Tests** — plugin-specific tests are colocated (`src/plugins/<name>/__tests__/unit/` and `__tests__/integration/`); root `tests/` holds framework-level integration only. All subprocess/render/probe seams are injectable, so `bun run test` runs without any native toolchain. `tests/smoke/` is the one exception — `bun run test:smoke` packages a real macOS `.app` and a real iOS simulator `.app` inside a fresh `mkdtemp` workspace, and is never part of `bun run test`. It composes all five capabilities and launches the built macOS binary for a few seconds (a window flashes on screen), because a generated config Tauri cannot deserialize builds fine and only aborts on the first frame.
+- **Tests** — plugin-specific tests are colocated (`src/plugins/<name>/__tests__/unit/` and `__tests__/integration/`); root `tests/` holds framework-level integration only. All subprocess/render/probe seams are injectable, so `bun run test` runs without any native toolchain. `tests/smoke/` is the one exception — `bun run test:smoke` packages a real macOS `.app` and a real iOS simulator `.app` inside a fresh `mkdtemp` workspace, and is never part of `bun run test`. It composes all five capabilities and launches the built macOS binary for a few seconds (a window flashes on screen), because a generated config Tauri cannot deserialize builds fine and only aborts on the first frame. `src/plugins/project/__tests__/ios/purchases/run.sh <simulator udid>` runs the StoreKit tests of the generated Swift against Apple's local test store, by hand and only with Xcode and `xcodegen`. `chain.sh <simulator udid>` beside it builds a generated app and buys from its page, through Rust and Swift, in the same way.
 
 ## Requirements
 

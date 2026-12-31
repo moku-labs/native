@@ -22,9 +22,9 @@ import type { RegistryRow, ResolvedCapability, TauriConfFragment } from "./types
  * by path, on Android and iOS: Android has the Kotlin side and the full page contract, iOS only
  * the Rust part (the device read and the minimal contract). Its `confidence: "medium"` flags
  * that it is verified on one device per platform only.
- * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8), Android
- * only (no StoreKit side yet; an iOS build skips the row) and `"medium"`: its page side lives
- * in the shell's page script, so composing it on android composes the shell too.
+ * `purchases` is the second generated crate (`generators/purchases`, Play Billing 8 on Android,
+ * StoreKit 2 on iOS) and `"medium"`: iOS is proven only in Apple's local test store. Its page
+ * side lives in the shell's page script, so composing it composes the shell too.
  */
 const REGISTRY: readonly RegistryRow[] = [
   {
@@ -161,15 +161,15 @@ const REGISTRY: readonly RegistryRow[] = [
   },
   {
     name: "purchases",
-    // In-app purchases through Play Billing 8: generated under projectDir, linked by path.
+    // In-app purchases through Play Billing 8 and StoreKit 2: generated under projectDir,
+    // linked by path.
     // No page script of its own — `__MOKU_NATIVE__.purchases` is the shell's (see
     // resolveConfiguredCapabilities). The billing AAR merges com.android.vending.BILLING.
     localCrate: { name: "tauri-plugin-moku-purchases", directory: "plugins/moku-purchases" },
     rustInit: "tauri_plugin_moku_purchases::init()",
     cargoFeatures: [],
     permissions: ["moku-purchases:default"],
-    // Android only until the StoreKit side exists: an iOS build skips the row.
-    platforms: ["android"],
+    platforms: ["android", "ios"],
     confidence: "medium"
   }
 ];
@@ -299,8 +299,8 @@ export function resolve<K extends keyof CapabilityConfigMap>(
  * data-driven from this one pass). Naming a capability in `config.system` is the ONE way to
  * compose it — `config.capabilities` only carries parameters. Two rows compose `shell` even
  * unnamed: the debug profile on android, because console forwarding and WebView debugging
- * live there (Decision D3: Android only, iOS has no console bridge), and `purchases` (android, any profile), because
- * `__MOKU_NATIVE__.purchases` lives in the shell's page script.
+ * live there (Decision D3: Android only, iOS has no console bridge), and `purchases` (any
+ * profile), because `__MOKU_NATIVE__.purchases` lives in the shell's page script.
  *
  * @param global - Frozen global framework config.
  * @param target - The packaging target being generated for.
@@ -328,8 +328,8 @@ export function resolveConfiguredCapabilities(
     resolved.push(capability);
   }
 
-  // The debug profile on android, and purchases (android-only, so already filtered to it),
-  // need the shell even when `config.system` does not name it.
+  // The debug profile on android, and purchases on either phone, need the shell even when
+  // `config.system` does not name it.
   const impliesShell =
     (profile === "debug" && target === "android") ||
     resolved.some(capability => capability.name === "purchases");

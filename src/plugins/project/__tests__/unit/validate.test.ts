@@ -276,7 +276,23 @@ describe("validateProjectConfig — adaptive icon inset", () => {
   });
 });
 
+/** A config with this minimum iOS version, and with purchases composed or not. */
+const minimumIos = (iosMinimumSystemVersion: string, system: Config["system"]) =>
+  config({ system, signing: { apple: { iosMinimumSystemVersion } } });
+
 describe("validateProjectConfig — the iOS fields", () => {
+  it("rejects purchases with a minimum iOS below 15 (bug: an unclear Swift error deep inside Xcode's build)", () => {
+    expect(() => validateProjectConfig(minimumIos("14.8", [{ name: "purchases" }]))).toThrow(
+      '[native] purchases is composed in config.system but signing.apple.iosMinimumSystemVersion is "14.8": in-app purchases need iOS 15.0.\n  Set signing.apple.iosMinimumSystemVersion to "15.0" or later, or leave it out.'
+    );
+  });
+
+  it("accepts purchases from iOS 15 on, and an older iOS without purchases (bug: the check stops an app it is not for)", () => {
+    expect(() => validateProjectConfig(minimumIos("15.0", [{ name: "purchases" }]))).not.toThrow();
+    expect(() => validateProjectConfig(minimumIos("14.0", [{ name: "store" }]))).not.toThrow();
+    expect(() => validateProjectConfig(config({ system: [{ name: "purchases" }] }))).not.toThrow();
+  });
+
   it.each([
     "16.0",
     "26.0.1"

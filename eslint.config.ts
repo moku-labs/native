@@ -24,6 +24,7 @@ export default [
       "node_modules/**",
       "declarations.d.ts",
       "vendor/**",
+      "**/.build/**",
       "src/plugins/project/generators/notification/vendored.ts"
     ]
   },
