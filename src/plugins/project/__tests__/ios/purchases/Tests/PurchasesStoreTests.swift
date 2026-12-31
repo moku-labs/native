@@ -51,6 +51,16 @@ final class PurchasesStoreTests: XCTestCase {
     return PurchasesStore(buyLimit: buyLimit, confirm: confirm, deliver: deliver)
   }
 
+  /// Pays for a product past every PurchasesStore, as if in an earlier run of the app.
+  private func buyWithoutTelling(_ id: String) async throws -> Transaction {
+    let product = try await Product.products(for: [id]).first
+    guard
+      case .success(.verified(let paid)) = try await PurchasesStore.confirmInScene(
+        try XCTUnwrap(product))
+    else { throw StoreKitError.unknown }
+    return paid
+  }
+
   /// Waits until the page got that many pushes, then long enough to see one too many.
   private func expectPushes(_ count: Int, line: UInt = #line) async throws {
     for _ in 0..<50 where page.pushes.count < count { try await Task.sleep(nanoseconds: 100_000_000) }
@@ -141,6 +151,108 @@ final class PurchasesStoreTests: XCTestCase {
     let replayed = await store.buy("crystals.100")
     XCTAssertEqual(replayed, .failed)
     try await expectPushes(1)
+  }
+
+  // Bug: a refunded purchase is still granted, or comes back on every launch.
+  func testARefundedPurchaseIsNeitherDeliveredNorKept() async throws {
+    let store = makeStore()
+    store.start()
+    page.isReady = false
+    _ = await store.buy("crystals.100")
+    let paid = await store.records()
+    let id = try XCTUnwrap(paid.first).transactionId
+
+    try session.refundTransaction(identifier: try XCTUnwrap(UInt(id)))
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+
+    let kept = await store.records()
+    XCTAssertEqual(kept, [])
+    page.isReady = true
+    NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+    try await expectPushes(0)
+    for await result in Transaction.unfinished { XCTFail("still listed: \(result)") }
+  }
+
+  // Bug: a refund that happened while the app was closed is granted on the next launch.
+  func testARefundFromBeforeTheLaunchIsNotDelivered() async throws {
+    let paid = try await buyWithoutTelling("crystals.100")
+    try session.refundTransaction(identifier: UInt(paid.id))
+    // The local store sometimes never lists the refund (5 of 12 full runs): then nothing is proven.
+    var isKnown = false
+    for _ in 0..<20 where !isKnown {
+      try await Task.sleep(nanoseconds: 100_000_000)
+      for await result in Transaction.unfinished {
+        if result.unsafePayloadValue.revocationDate != nil { isKnown = true }
+      }
+    }
+    try XCTSkipUnless(isKnown, "the local store did not list the refund")
+
+    let store = makeStore()
+    store.start()
+    let records = await store.records()
+
+    XCTAssertEqual(records, [])
+    try await expectPushes(0)
+  }
+
+  // Bug: the same false "purchased", when the game finishes the old purchase while buy already runs.
+  func testAFinishDuringTheNextBuyIsNotAnsweredAsAPurchase() async throws {
+    let paid = try await buyWithoutTelling("crystals.100")
+    let store = makeStore { _ in .success(.verified(paid)) }
+    let records = await store.records()
+    XCTAssertEqual(records.count, 1)
+
+    let buying = Task { await store.buy("crystals.100") }
+    for _ in 0..<3 { await Task.yield() }
+    await store.finish(String(paid.id))
+
+    let answer = await buying.value
+    XCTAssertEqual(answer, .failed)
+    try await expectPushes(0)
+  }
+
+  // Bug: the player accepts Apple's new terms after the shop said "failed", pays, gets nothing.
+  // The local store of iOS 27.0 sends the paid transaction at once, not after the resolution as
+  // Apple documents, so when it arrives is not checked here: only that it does, and once.
+  func testAnInterruptedPurchaseIsDeliveredOnceItIsResolved() async throws {
+    let store = makeStore()
+    store.start()
+    session.interruptedPurchasesEnabled = true
+
+    let answer = await store.buy("crystals.100")
+    XCTAssertEqual(answer, .failed)
+
+    session.interruptedPurchasesEnabled = false
+    let stuck = try XCTUnwrap(session.allTransactions().max { $0.identifier < $1.identifier })
+    try session.resolveIssueForTransaction(identifier: stuck.identifier)
+
+    try await expectPushes(1)
+    let records = await store.records()
+    XCTAssertEqual(records.map(\.transactionId), page.pushes.map(\.transactionId))
+  }
+
+  // Bug: a second sheet for a product that is paid and waiting, whose "purchase" brings nothing.
+  func testARepeatedBuyGivesTheWaitingPurchaseAndOpensNoSheet() async throws {
+    _ = await makeStore().buy("crystals.100")
+    try await expectPushes(1)
+
+    var sheets = 0
+    let store = makeStore { product in
+      sheets += 1
+      return try await PurchasesStore.confirmInScene(product)
+    }
+    let answer = await store.buy("crystals.100")
+    XCTAssertEqual(answer, .purchased)
+    XCTAssertEqual(sheets, 0)
+    try await expectPushes(2)
+    XCTAssertEqual(page.pushes.first, page.pushes.last)
+
+    await store.finish(try XCTUnwrap(page.pushes.first).transactionId)
+    let next = await store.buy("crystals.100")
+    XCTAssertEqual(next, .purchased)
+    XCTAssertEqual(sheets, 1)
+    try await expectPushes(3)
+    XCTAssertNotEqual(page.pushes.first, page.pushes.last)
   }
 
   // Bug: closing the sheet shows an error, or an error looks like a closed sheet.
