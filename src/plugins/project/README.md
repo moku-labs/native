@@ -82,7 +82,7 @@ namespaced API slice does.
 | `mobile/marked-block.ts` | one marker-delimited block in a Gradle file: written once, then replaced in place |
 | `mobile/manifest.ts` | the main `<activity>` and the `<application>` attributes in `app/src/main/AndroidManifest.xml` |
 | `mobile/icon.ts` | the adaptive icon inset in `res/mipmap-anydpi-v26/ic_launcher*.xml` |
-| `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `index.ts` (orchestration) |
+| `generators/purchases/*.ts` | the purchases plugin crate (Play Billing 8, StoreKit 2): `rust.ts` (Cargo.toml, build.rs, lib.rs, permissions), `android.ts` (the Kotlin library module with the billing pin), `ios.ts` (the Swift package: the StoreKit logic and the plugin class), `index.ts` (orchestration) |
 | `generators/notification/*.ts` | the vendored notification plugin crate: `index.ts` (orchestration), `embed.ts` (`embedVendor`, reads `vendor/tauri-plugin-notification` into text), `vendored.ts` (**generated**, the crate as `VENDORED_FILES`; never edit it, run `bun run vendor:notification`) |
 | `notification-icon.ts` | the Android small notification icon: the read of its source with the PNG check (the drawable name `moku_notification_icon` / `NOTIFICATION_ICON_NAME` and the file location `NOTIFICATION_ICON_FILE` live in `layout.ts`) |
 | `mobile/shell-link.ts` | the check that every generated plugin crate (shell, purchases, notification) is linked into `gen/android`, by the crate's directory path |

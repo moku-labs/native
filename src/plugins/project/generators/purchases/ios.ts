@@ -1,11 +1,12 @@
 /**
- * @file project plugin generator — the purchases crate's Swift sources for iOS. Today only
- * `PurchasesStore.swift`, the StoreKit 2 logic, which knows nothing of Tauri so that the
- * StoreKit tests in `__tests__/ios/purchases/` compile this exact text into a small host app.
- * Not part of the generated crate yet: `generatePurchases` emits it once the iOS plugin class
- * and its Rust binding exist, and until then no app's output changes.
+ * @file project plugin generator — the purchases crate's Swift package for iOS: its manifest,
+ * `PurchasesStore.swift` (the StoreKit 2 logic) and the Tauri plugin class over it. The store
+ * knows nothing of Tauri, so the StoreKit tests in `__tests__/ios/purchases/` compile its exact
+ * text into a small host app.
  */
 import { SHELL_GENERATED_NOTICE } from "../shell/rust";
+import type { Artifact } from "../types";
+import { CRATE_NAME, PURCHASES_IOS_INIT, PURCHASES_PLUGIN_CLASS } from "./rust";
 
 /**
  * How long one `buy` may stay without StoreKit's answer, in seconds. StoreKit itself has no
@@ -329,3 +330,155 @@ final class PurchasesJournal {
   }
 }
 `;
+
+/** The Swift package. The Tauri API lands in `.tauri/` beside it: the crate's build script copies it. */
+const PACKAGE_SWIFT = `// swift-tools-version:5.5
+// ${SHELL_GENERATED_NOTICE}
+import PackageDescription
+
+let package = Package(
+  name: "${CRATE_NAME}",
+  // StoreKit 2 starts at iOS 15.
+  platforms: [.macOS(.v10_13), .iOS(.v15)],
+  products: [
+    .library(name: "${CRATE_NAME}", type: .static, targets: ["${CRATE_NAME}"])
+  ],
+  dependencies: [.package(name: "Tauri", path: "../.tauri/tauri-api")],
+  targets: [
+    .target(name: "${CRATE_NAME}", dependencies: [.byName(name: "Tauri")], path: "Sources")
+  ]
+)
+`;
+
+/**
+ * The Tauri plugin class: the four commands over {@link PURCHASES_STORE_SWIFT}, answering in the
+ * same envelopes as the Kotlin class, and the push of a paid transaction to the page.
+ */
+const PLUGIN_SWIFT = String.raw`// ${SHELL_GENERATED_NOTICE}
+import Foundation
+import Tauri
+import WebKit
+
+/// products: the store ids to describe.
+struct ProductsArgs: Decodable {
+  let ids: [String]
+}
+
+/// buy: the store id. Its kind changes nothing here: StoreKit knows the product's type.
+struct BuyArgs: Decodable {
+  let store: String
+}
+
+/// finish: the transaction. StoreKit finishes a consumable and a one-time product the same way.
+struct FinishArgs: Decodable {
+  let transactionId: String
+}
+
+/// StoreKit 2 behind globalThis.__MOKU_NATIVE__.purchases: products, buy, records, finish.
+/// Tauri calls the commands on its own queue; the store lives on the main actor.
+class ${PURCHASES_PLUGIN_CLASS}: Plugin {
+  @MainActor private weak var webview: WKWebView?
+  @MainActor private lazy var store = PurchasesStore(
+    journal: PurchasesJournal(),
+    deliver: { [weak self] store, transactionId in
+      await self?.push(store, transactionId) ?? false
+    }
+  )
+
+  override init() {
+    super.init()
+    // At launch, before there is a page: StoreKit may drop what nobody listens for.
+    Task { @MainActor in store.start() }
+  }
+
+  @objc open override func load(webview: WKWebView) {
+    Task { @MainActor in self.webview = webview }
+  }
+
+  @objc public func products(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ProductsArgs.self)
+    Task { @MainActor in
+      do {
+        let items = try await store.products(args.ids).map { offer -> [String: Any] in
+          ["id": offer.id, "displayPrice": offer.displayPrice]
+        }
+        invoke.resolve(["items": items])
+      } catch {
+        invoke.reject("purchases: product query failed (\(error))")
+      }
+    }
+  }
+
+  @objc public func buy(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(BuyArgs.self)
+    Task { @MainActor in
+      let answer = await store.buy(args.store)
+      invoke.resolve(["answer": answer.rawValue])
+    }
+  }
+
+  @objc public func records(_ invoke: Invoke) {
+    Task { @MainActor in
+      let records = await store.records().map { record -> [String: Any] in
+        // The page drops a record without the key transactionId: a missing one is written as null.
+        [
+          "store": record.store,
+          "state": record.transactionId == nil ? "pending" : "purchased",
+          "transactionId": record.transactionId ?? NSNull(),
+          "since": record.since,
+          "source": record.transactionId == nil ? "journal" : "store",
+        ]
+      }
+      invoke.resolve(["records": records])
+    }
+  }
+
+  @objc public func finish(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(FinishArgs.self)
+    Task { @MainActor in
+      await store.finish(args.transactionId)
+      invoke.resolve()
+    }
+  }
+
+  /// Gives one paid transaction to the page; false when there is no page contract to take it.
+  @MainActor
+  private func push(_ store: String, _ transactionId: String) async -> Bool {
+    let detail = ["store": store, "transactionId": transactionId]
+    guard let webview,
+      let json = try? JSONEncoder().encode(detail)
+    else { return false }
+    let script = """
+      globalThis.__MOKU_NATIVE_PUSH__
+        ? (globalThis.__MOKU_NATIVE_PUSH__("purchase", \(String(decoding: json, as: UTF8.self))), true)
+        : false
+      """
+    return (try? await webview.evaluateJavaScript(script)) as? Bool ?? false
+  }
+}
+
+// Public, or Xcode 27 makes the symbol local to the library and Rust cannot link it.
+@_cdecl("${PURCHASES_IOS_INIT}")
+public func initPlugin() -> Plugin {
+  return ${PURCHASES_PLUGIN_CLASS}()
+}
+`;
+
+/**
+ * Generates the purchases crate's Swift package, paths relative to the crate root. No file
+ * differs per profile.
+ *
+ * @returns Artifacts for the package manifest, the StoreKit logic and the plugin class.
+ * @example
+ * ```ts
+ * purchasesIosArtifacts().map(artifact => artifact.path);
+ * // ["ios/Package.swift", "ios/Sources/PurchasesStore.swift", "ios/Sources/MokuPurchasesPlugin.swift"]
+ * ```
+ */
+export function purchasesIosArtifacts(): Artifact[] {
+  return [
+    { path: "ios/Package.swift", content: PACKAGE_SWIFT },
+    { path: "ios/Sources/PurchasesStore.swift", content: PURCHASES_STORE_SWIFT },
+    { path: `ios/Sources/${PURCHASES_PLUGIN_CLASS}.swift`, content: PLUGIN_SWIFT }
+  ];
+}

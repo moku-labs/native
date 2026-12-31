@@ -10,26 +10,29 @@ import type { Artifact } from "../types";
  * The four purchases commands, as the page invokes them (`plugin:moku-purchases|<command>`).
  * One list feeds `build.rs` (which generates `allow-<command>`), `permissions/default.toml`
  * (which grants them) and the handler in `lib.rs`, so a command can never be declared but
- * denied, or granted but missing. Each forwards to the Kotlin method of the same name.
+ * denied, or granted but missing. Each forwards to the Kotlin or Swift method of the same name.
  */
 export const PURCHASES_COMMANDS = ["products", "buy", "records", "finish"] as const;
 
 /** The Kotlin package of the plugin class — also the Android module's namespace. */
 export const PURCHASES_ANDROID_PACKAGE = "app.moku.purchases";
 
-/** The Kotlin plugin class Rust registers by name. */
+/** The plugin class: the Kotlin one Rust registers by name, and its Swift twin. */
 export const PURCHASES_PLUGIN_CLASS = "MokuPurchasesPlugin";
 
-/** The crate's package name — `links` must carry it too, or the Tauri CLI never finds the Android library. */
-const CRATE_NAME = "tauri-plugin-moku-purchases";
+/** The C function that makes the Swift plugin: Rust links it by this name, Swift exports it. */
+export const PURCHASES_IOS_INIT = "init_plugin_moku_purchases";
 
-/** One command's Rust parameters (`name: Type`) and the JSON payload Kotlin receives. */
+/** The crate's package name — `links` must carry it too, or the Tauri CLI never finds the Android library; the Swift package and its library carry it as well. */
+export const CRATE_NAME = "tauri-plugin-moku-purchases";
+
+/** One command's Rust parameters (`name: Type`) and the JSON payload the native plugin receives. */
 type CommandShape = { readonly parameters: string; readonly payload: string };
 
 /**
  * The typed arguments of each command and what `forward` sends. Tauri maps the page's
- * `transactionId` to the Rust `transaction_id`; the payload hands it to Kotlin under
- * `"transactionId"`, the `@InvokeArg` field's name.
+ * `transactionId` to the Rust `transaction_id`; the payload hands it over under
+ * `"transactionId"`, the name of the Kotlin `@InvokeArg` and the Swift `Decodable` field.
  */
 const COMMAND_SHAPES: Readonly<Record<(typeof PURCHASES_COMMANDS)[number], CommandShape>> = {
   products: { parameters: ", ids: Vec<String>", payload: '"ids": ids' },
@@ -43,7 +46,7 @@ const COMMAND_SHAPES: Readonly<Record<(typeof PURCHASES_COMMANDS)[number], Comma
 
 /**
  * Renders the `#[tauri::command]` that forwards one command, with its arguments, to the
- * Kotlin plugin.
+ * native plugin.
  *
  * @param command - One of {@link PURCHASES_COMMANDS}.
  * @returns The Rust source of the command function.
@@ -88,14 +91,13 @@ const CARGO_TOML = [
   ""
 ].join("\n");
 
-/** `build.rs`: generates `allow-<command>` per command and wires the Android module. */
+/** `build.rs`: generates `allow-<command>` per command and wires the Android module and the Swift package. */
 const BUILD_RS = [
   `// ${SHELL_GENERATED_NOTICE}`,
   `const COMMANDS: &[&str] = &[${QUOTED_COMMANDS}];`,
   "",
   "fn main() {",
-  "  // Android only until the StoreKit side exists.",
-  '  tauri_plugin::Builder::new(COMMANDS).android_path("android").build();',
+  '  tauri_plugin::Builder::new(COMMANDS).android_path("android").ios_path("ios").build();',
   "}",
   ""
 ].join("\n");
@@ -109,7 +111,7 @@ const DEFAULT_TOML = [
   ""
 ].join("\n");
 
-/** `src/lib.rs`: the plugin — Kotlin registration and four forwarding commands, no page script. */
+/** `src/lib.rs`: the plugin — Kotlin or Swift registration and four forwarding commands, no page script. */
 const LIB_RS = [
   `// ${SHELL_GENERATED_NOTICE}`,
   "use serde_json::Value;",
@@ -118,17 +120,20 @@ const LIB_RS = [
   "  AppHandle, Runtime,",
   "};",
   "",
-  '#[cfg(target_os = "android")]',
+  "#[cfg(mobile)]",
   "use tauri::{plugin::PluginHandle, Manager};",
   "",
-  "/// The Kotlin side of the purchases, registered at setup.",
-  '#[cfg(target_os = "android")]',
+  '#[cfg(target_os = "ios")]',
+  `tauri::ios_plugin_binding!(${PURCHASES_IOS_INIT});`,
+  "",
+  "/// The Kotlin or Swift side of the purchases, registered at setup.",
+  "#[cfg(mobile)]",
   "struct MokuPurchases<R: Runtime>(PluginHandle<R>);",
   "",
-  "/// Forwards one command and its arguments to the Kotlin plugin. The async variant of",
+  "/// Forwards one command and its arguments to the native plugin. The async variant of",
   "/// run_mobile_plugin: a buy waits on the store sheet for as long as the player takes, and",
   "/// must not hold an async runtime thread meanwhile.",
-  '#[cfg(target_os = "android")]',
+  "#[cfg(mobile)]",
   "async fn forward<R: Runtime>(app: &AppHandle<R>, command: &str, args: Value) -> Result<Value, String> {",
   "  app",
   "    .state::<MokuPurchases<R>>()",
@@ -138,14 +143,14 @@ const LIB_RS = [
   "    .map_err(|error| error.to_string())",
   "}",
   "",
-  "/// Off Android there is no store to answer.",
-  '#[cfg(not(target_os = "android"))]',
+  "/// On desktop there is no store to answer.",
+  "#[cfg(desktop)]",
   "async fn forward<R: Runtime>(_app: &AppHandle<R>, _command: &str, _args: Value) -> Result<Value, String> {",
-  '  Err("purchases: only on Android for now".to_string())',
+  '  Err("purchases: only on Android and iOS".to_string())',
   "}",
   "",
   ...PURCHASES_COMMANDS.flatMap(command => [rustCommand(command), ""]),
-  "/// The moku purchases: the Kotlin Play Billing plugin and its commands. The page side,",
+  "/// The moku purchases: the Play Billing or StoreKit plugin and its commands. The page side,",
   "/// `__MOKU_NATIVE__.purchases`, is the moku shell's page script.",
   "pub fn init<R: Runtime>() -> TauriPlugin<R> {",
   '  Builder::new("moku-purchases")',
@@ -154,6 +159,11 @@ const LIB_RS = [
   '      #[cfg(target_os = "android")]',
   "      {",
   `        let handle = _api.register_android_plugin("${PURCHASES_ANDROID_PACKAGE}", "${PURCHASES_PLUGIN_CLASS}")?;`,
+  "        _app.manage(MokuPurchases(handle));",
+  "      }",
+  '      #[cfg(target_os = "ios")]',
+  "      {",
+  `        let handle = _api.register_ios_plugin(${PURCHASES_IOS_INIT})?;`,
   "        _app.manage(MokuPurchases(handle));",
   "      }",
   "      Ok(())",

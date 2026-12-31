@@ -17,6 +17,8 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: app.moku.purchases.host
       INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      # Or ChainTests would link a library of Host that the generated app does not have.
+      ENABLE_DEBUG_DYLIB: NO
   HostTests:
     type: bundle.unit-test
     platform: iOS
@@ -26,9 +28,23 @@ targets:
     dependencies: [{ target: Host }]
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: app.moku.purchases.tests
+  # Runs inside the app chain.sh builds, not inside Host: Host only makes Xcode build the bundle.
+  ChainTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Chain/Tests, Tests/Products.storekit]
+    dependencies: [{ target: Host }]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: app.moku.purchases.chaintests
 schemes:
   Host:
     build:
       targets: { Host: all, HostTests: [test] }
     test:
       targets: [HostTests]
+  Chain:
+    build:
+      targets: { Host: all, ChainTests: [test] }
+    test:
+      targets: [ChainTests]

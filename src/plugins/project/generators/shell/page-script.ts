@@ -1,8 +1,8 @@
 /**
  * @file project plugin generator — the shell crate's `src/page.js`: the page contract
  * `globalThis.__MOKU_NATIVE__` v1, installed before page scripts. Android gets the full
- * contract, with its `purchases` member when the `purchases` crate is composed beside the
- * shell; iOS gets the minimal one (no Kotlin side, so no IPC). Both carry the device Rust read
+ * contract; iOS gets the minimal one (its shell has no native side, so no IPC of its own). Both
+ * get the `purchases` member when the `purchases` crate is composed beside the shell, and carry the device Rust read
  * at start, in place of the device placeholder.
  */
 import type { BuildProfile } from "../../../../config";
@@ -41,8 +41,57 @@ const DEVICE_BODY = `  function text(value) {
 `;
 
 /**
+ * What talks to the native side on either platform: the IPC call, the event, and the frozen
+ * `purchases` member over the `moku-purchases` crate, which `@moku-labs/game`'s purchases shell
+ * reads. The crate wraps every answer in an object; the contract hands the page the field.
+ */
+const NATIVE_BODY = `  function noop() {}
+
+  function invokePlugin(plugin, command, args) {
+    try {
+      return Promise.resolve(
+        g.__TAURI_INTERNALS__.invoke("plugin:" + plugin + "|" + command, args || {})
+      );
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  function dispatch(type, detail) {
+    if (typeof g.dispatchEvent !== "function" || typeof g.CustomEvent !== "function") return;
+    g.dispatchEvent(new g.CustomEvent(type, { detail: detail }));
+  }
+
+  function field(key) {
+    return function (answer) {
+      return answer && typeof answer === "object" ? answer[key] : undefined;
+    };
+  }
+
+  function createPurchases() {
+    function call(command, args) {
+      return invokePlugin("moku-purchases", command, args);
+    }
+    return Object.freeze({
+      products: function (ids) {
+        return call("products", { ids: ids }).then(field("items"));
+      },
+      buy: function (store, kind) {
+        return call("buy", { store: store, kind: kind }).then(field("answer"));
+      },
+      records: function () {
+        return call("records").then(field("records"));
+      },
+      finish: function (transactionId, kind) {
+        return call("finish", { transactionId: transactionId, kind: kind }).then(noop);
+      }
+    });
+  }
+`;
+
+/**
  * The Android contract, after the baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`,
- * `DEVICE`, `PURCHASES`) and {@link DEVICE_BODY}.
+ * `DEVICE`, `PURCHASES`), {@link DEVICE_BODY} and {@link NATIVE_BODY}.
  * Plain ES2019 that reaches the page only through `globalThis`, so a test can run it
  * against a fake page. IPC goes through `__TAURI_INTERNALS__.invoke`, which every Tauri page
  * carries, looked up at call time. `device` is the Rust value from the first read on; the
@@ -57,40 +106,12 @@ const ANDROID_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
     maxHz: null
   };
 
-  function noop() {}
-
-  function invokePlugin(plugin, command, args) {
-    try {
-      return Promise.resolve(
-        g.__TAURI_INTERNALS__.invoke("plugin:" + plugin + "|" + command, args || {})
-      );
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-
   function call(command, args) {
     return invokePlugin("moku-shell", command, args);
   }
 
-  function callPurchases(command, args) {
-    return invokePlugin("moku-purchases", command, args);
-  }
-
-  // The crate wraps every answer in an object; the contract hands the page the field.
-  function field(key) {
-    return function (answer) {
-      return answer && typeof answer === "object" ? answer[key] : undefined;
-    };
-  }
-
   function edge(value) {
     return typeof value === "number" && isFinite(value) ? value : 0;
-  }
-
-  function dispatch(type, detail) {
-    if (typeof g.dispatchEvent !== "function" || typeof g.CustomEvent !== "function") return;
-    g.dispatchEvent(new g.CustomEvent(type, { detail: detail }));
   }
 
   // The system insets go in --moku-device-safe-*, never in --moku-safe-*: an inline property on
@@ -244,23 +265,7 @@ const ANDROID_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
     })
   };
   if (PROFILE === "debug") shell.share = share;
-  // Play Billing through the moku-purchases crate; read by @moku-labs/game's purchases shell.
-  if (PURCHASES) {
-    shell.purchases = Object.freeze({
-      products: function (ids) {
-        return callPurchases("products", { ids: ids }).then(field("items"));
-      },
-      buy: function (store, kind) {
-        return callPurchases("buy", { store: store, kind: kind }).then(field("answer"));
-      },
-      records: function () {
-        return callPurchases("records").then(field("records"));
-      },
-      finish: function (transactionId, kind) {
-        return callPurchases("finish", { transactionId: transactionId, kind: kind }).then(noop);
-      }
-    });
-  }
+  if (PURCHASES) shell.purchases = createPurchases();
 
   Object.defineProperty(g, "__MOKU_NATIVE_PUSH__", { value: push });
   Object.defineProperty(g, "__MOKU_NATIVE__", { value: Object.freeze(shell), enumerable: true });
@@ -273,19 +278,30 @@ const ANDROID_BODY = String.raw`  var MAX_SHARE_BYTES = 32 * 1024 * 1024;
 
 /**
  * The iOS contract, after the baked constants (`PLATFORM`, `PROFILE`, `BUILD_ID`, `DEVICE`) and
- * {@link DEVICE_BODY}. iOS has no Kotlin side: no IPC, no push, no console forwarding, no
- * `display`, `thermal`, `insets`, `share` or `purchases` (a `display.setFrameRate` that always
- * rejects would make the engine's time plugin treat iOS as a full shell). `ready` is already
- * resolved. Only `device` carries data.
+ * {@link DEVICE_BODY}. The iOS shell has no native side: no IPC, no push, no console forwarding,
+ * no `display`, `thermal`, `insets` or `share` (a `display.setFrameRate` that always rejects
+ * would make the engine's time plugin treat iOS as a full shell). `ready` is already resolved.
+ * Only `device` carries data. {@link IOS_PURCHASES} goes between the two halves.
  */
-const IOS_BODY = `  var shell = {
+const IOS_SHELL = `  var shell = {
     version: 1,
     platform: PLATFORM,
     build: Object.freeze({ profile: PROFILE, id: BUILD_ID }),
     device: normalizeDevice(DEVICE),
     ready: Promise.resolve()
-  };
-  Object.defineProperty(g, "__MOKU_NATIVE__", { value: Object.freeze(shell), enumerable: true });`;
+  };`;
+
+/** The second half of the iOS contract: the page gets the frozen shell. */
+const IOS_INSTALL = `  Object.defineProperty(g, "__MOKU_NATIVE__", { value: Object.freeze(shell), enumerable: true });`;
+
+/** With `purchases` composed, after {@link NATIVE_BODY}: the member, and the push Swift calls. */
+const IOS_PURCHASES = `  shell.purchases = createPurchases();
+  // Called by the Swift purchases plugin through evaluateJavaScript.
+  Object.defineProperty(g, "__MOKU_NATIVE_PUSH__", {
+    value: function (kind, detail) {
+      if (kind === "purchase") dispatch("moku-native:purchase", detail);
+    }
+  });`;
 
 /**
  * Builds the page contract script for one app and profile. The build profile and id are
@@ -295,9 +311,8 @@ const IOS_BODY = `  var shell = {
  * crate's Rust replaces it with the device it read, and `__MOKU_NATIVE__.device` is that value,
  * frozen, from the first script on (never `null`; unreplaced it is the all-null object).
  * For `target: "ios"` the script is the minimal contract (`version`, `platform`, `build`,
- * `device`, `ready`) and never calls IPC. Otherwise it is the full Android contract:
- * `PURCHASES` is baked from the composition (true when `purchases` is in `input.capabilities`,
- * which adds the frozen `__MOKU_NATIVE__.purchases`). A second run of the script in the same
+ * `device`, `ready`) and never calls IPC by itself. Otherwise it is the full Android contract.
+ * On both, `purchases` in `input.capabilities` adds the frozen `__MOKU_NATIVE__.purchases`. A second run of the script in the same
  * frame is a no-op.
  *
  * @param input - The generator input (target, app version and build number, capabilities).
@@ -331,7 +346,9 @@ export function shellPageScript(input: GeneratorInput, profile: BuildProfile): s
     `  var DEVICE = ${SHELL_DEVICE_PLACEHOLDER};`,
     ...(ios ? [] : [`  var PURCHASES = ${String(purchases)};`]),
     DEVICE_BODY,
-    ios ? IOS_BODY : ANDROID_BODY,
+    ...(ios
+      ? [IOS_SHELL, ...(purchases ? [NATIVE_BODY, IOS_PURCHASES] : []), IOS_INSTALL]
+      : [NATIVE_BODY, ANDROID_BODY]),
     "})();",
     ""
   ].join("\n");
