@@ -44,6 +44,9 @@ const LANGUAGE_TAG_PATTERN = /^[a-z]{2,3}(?:-[a-z\d]{2,8})*$/i;
 /** The longest the launch still may wait for `ready()`, in ms. */
 const MAX_HOLD_MS = 60_000;
 
+/** The first iOS with StoreKit 2, which `purchases` is built on. */
+const STOREKIT_IOS_MAJOR = 15;
+
 /** The smallest aspect bound: anything below prints as `0.000000f` in the Kotlin. */
 const MIN_ASPECT = 0.000_001;
 
@@ -498,12 +501,32 @@ function assertDeepLinkScheme(global: Readonly<Config>): void {
 }
 
 /**
+ * Validates the minimum iOS version when `purchases` is composed: StoreKit 2 starts at iOS 15,
+ * and an older minimum fails as a Swift availability error deep inside Xcode's build.
+ *
+ * @param global - Frozen global framework config, its iOS version already of the right shape.
+ * @throws {Error} When `purchases` is composed and the minimum iOS version is below 15.0.
+ */
+function assertPurchasesIosVersion(global: Readonly<Config>): void {
+  const minimum = global.signing.apple?.iosMinimumSystemVersion;
+  const usesPurchases = global.system.some(entry => entry.name === "purchases");
+  if (!usesPurchases || minimum === undefined) return;
+
+  if (Number.parseInt(minimum, 10) < STOREKIT_IOS_MAJOR) {
+    throw new Error(
+      `[native] purchases is composed in config.system but signing.apple.iosMinimumSystemVersion is "${minimum}": in-app purchases need iOS ${STOREKIT_IOS_MAJOR}.0.\n  Set signing.apple.iosMinimumSystemVersion to "${STOREKIT_IOS_MAJOR}.0" or later, or leave it out.`
+    );
+  }
+}
+
+/**
  * Validates the global config at composition time — throws `[native]`-formatted errors
  * for missing app identity, missing web wiring, values that would break out of the
  * generated file they are written into, a window colour, orientation, adaptive icon
  * inset, launch still or localizations list outside its allowed shape, an `ios` block a build
  * could not use, a `projectDir` outside the project, an `outDir` this app must not deliver
- * into, unknown `config.system` names, or a `deep-link` composition missing its scheme.
+ * into, unknown `config.system` names, a `deep-link` composition missing its scheme, or
+ * `purchases` with a minimum iOS version below 15.0.
  *
  * @param global - Frozen global framework config.
  * @throws {Error} When identity, web wiring, interpolated values, presentation fields, the
@@ -587,4 +610,5 @@ export function validateProjectConfig(global: Readonly<Config>): void {
   assertKnownCapabilities(global.system);
 
   assertDeepLinkScheme(global);
+  assertPurchasesIosVersion(global);
 }

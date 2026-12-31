@@ -280,9 +280,9 @@ export type Api = {
   /**
    * Writes or refreshes every pure artifact of one target into `projectDir`, through the
    * write-if-changed writer. When the `shell` capability is composed for the target (named
-   * in `config.system`, or implied by the debug profile on android), the
+   * in `config.system`, or implied by the debug profile on android or by `purchases`), the
    * `tauri-plugin-moku-shell` crate is generated under `plugins/moku-shell/` too, with the
-   * profile baked into its page script. When `purchases` is composed (android), the
+   * profile baked into its page script. When `purchases` is composed (android and ios), the
    * `tauri-plugin-moku-purchases` crate follows it under `plugins/moku-purchases/`, and the
    * shell's page script carries `__MOKU_NATIVE__.purchases`. Without the shell, the profile changes one key: the
    * store profile sets `build.removeUnusedCommands` in `tauri.conf.json`, and the debug and

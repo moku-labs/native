@@ -12,9 +12,9 @@ import { purchasesRustArtifacts } from "./rust";
  * Generates every file of the purchases plugin crate, under the `purchases` row's
  * `localCrate` directory, or nothing when `purchases` is not resolved for this target. The
  * crate has no page script: `__MOKU_NATIVE__.purchases` is the shell's, which is why
- * composing `purchases` composes the shell. The crate is the same for both platforms, the
- * Android module and the Swift package side by side. No file differs per profile today; the profile is
- * taken so the crate's signature stays the shell's.
+ * composing `purchases` composes the shell. The native side is the target's own: the Swift
+ * package on iOS, the Android module otherwise. No file differs per profile today; the
+ * profile is taken so the crate's signature stays the shell's.
  *
  * @param input - The generator input for this target, capabilities already resolved.
  * @param _profile - The build profile the crate is generated for (unused: no file depends on it).
@@ -32,8 +32,7 @@ export function generatePurchases(input: GeneratorInput, _profile: BuildProfile)
 
   const crate: Artifact[] = [
     ...purchasesRustArtifacts(),
-    ...purchasesAndroidArtifacts(),
-    ...purchasesIosArtifacts()
+    ...(input.target === "ios" ? purchasesIosArtifacts() : purchasesAndroidArtifacts())
   ];
   return crate.map(artifact => ({
     path: `${directory}/${artifact.path}`,

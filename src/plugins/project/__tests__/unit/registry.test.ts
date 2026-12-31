@@ -143,14 +143,14 @@ describe("registryRows", () => {
     });
   });
 
-  it("purchases is an Android-only generated crate granting moku-purchases:default (bug: an iOS build tries to link a crate with no iOS side)", () => {
+  it("purchases is a generated crate for both phones granting moku-purchases:default (bug: an iOS app that names purchases gets no shop)", () => {
     expect(registryRows().find(row => row.name === "purchases")).toEqual({
       name: "purchases",
       localCrate: { name: "tauri-plugin-moku-purchases", directory: "plugins/moku-purchases" },
       rustInit: "tauri_plugin_moku_purchases::init()",
       cargoFeatures: [],
       permissions: ["moku-purchases:default"],
-      platforms: ["android"],
+      platforms: ["android", "ios"],
       confidence: "medium"
     });
   });
@@ -368,8 +368,12 @@ describe("resolveConfiguredCapabilities", () => {
     ]);
   });
 
-  it("purchases on ios composes neither purchases nor an added shell (bug: an iOS build links an Android-only crate)", () => {
-    expect(names(composing([{ name: "purchases" }]), "ios")).toEqual([]);
-    expect(names(composing([{ name: "purchases" }]), "ios", "debug")).toEqual([]);
+  it("purchases on ios composes shell in every profile (bug: the commands exist, but the page has no contract and the shop is dead)", () => {
+    for (const profile of ["store", "dev", "debug"] as const) {
+      expect(names(composing([{ name: "purchases" }]), "ios", profile)).toEqual([
+        "purchases",
+        "shell"
+      ]);
+    }
   });
 });
