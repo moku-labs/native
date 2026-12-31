@@ -376,14 +376,17 @@ describe("shellPageScript — the page contract v1", () => {
   });
 });
 
-describe("shellPageScript — __MOKU_NATIVE__.purchases", () => {
+describe.each([
+  ["android", INPUT],
+  ["ios", IOS_INPUT]
+] as const)("shellPageScript — __MOKU_NATIVE__.purchases (%s)", (_platform, input) => {
   /** The shell's input with `purchases` composed beside the shell. */
   const WITH_PURCHASES: GeneratorInput = {
-    ...INPUT,
+    ...input,
     capabilities: [resolve("shell"), resolve("purchases")]
   };
 
-  /** What the Kotlin side answers for each purchases command, wrapped as the crate wraps it. */
+  /** What the native side answers for each purchases command, wrapped as the crate wraps it. */
   const PURCHASES_ANSWERS: Readonly<Record<string, unknown>> = {
     products: { items: [{ id: "crystals.100", displayPrice: "€1.99" }] },
     buy: { answer: "pending" },
@@ -417,8 +420,8 @@ describe("shellPageScript — __MOKU_NATIVE__.purchases", () => {
   };
 
   it("has no purchases member without the capability (bug: the engine finds a shop whose every call is refused)", () => {
-    expect("purchases" in installPage("store").shell).toBe(false);
-    expect("purchases" in installPage("debug").shell).toBe(false);
+    expect("purchases" in installPage("store", { input }).shell).toBe(false);
+    expect("purchases" in installPage("debug", { input }).shell).toBe(false);
   });
 
   it("each call reaches plugin:moku-purchases with the contract's arguments and unwraps the answer (bug: the engine reads an object where it wants a list, and the shop shows nothing)", async () => {
@@ -491,6 +494,21 @@ describe.each([
     expect(shell.device).toEqual(A26);
     expect(Object.isFrozen(shell.device)).toBe(true);
     expect(Object.isFrozen(shell)).toBe(true);
+  });
+
+  it("purchases adds only its member: no display, no share, no IPC at start (bug: a shop on iOS makes the engine take the page for a full shell)", () => {
+    const input = { ...IOS_INPUT, capabilities: [resolve("shell"), resolve("purchases")] };
+    const { shell, ipc } = install({ input });
+
+    expect(Object.keys(shell).toSorted()).toEqual([
+      "build",
+      "device",
+      "platform",
+      "purchases",
+      "ready",
+      "version"
+    ]);
+    expect(ipc).not.toHaveBeenCalled();
   });
 
   it("ready is already resolved and no IPC happens, not even from console calls (bug: calls to a Kotlin side iOS does not have)", async () => {

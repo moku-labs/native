@@ -13,7 +13,7 @@ LOG=".build/test.log"
 
 mkdir -p .build/Generated
 bun -e 'import { PURCHASES_STORE_SWIFT } from "../../../generators/purchases/ios"; await Bun.write(".build/Generated/PurchasesStore.swift", PURCHASES_STORE_SWIFT);'
-cp -R Host Tests project.yml .build/
+cp -R Host Tests Chain project.yml .build/
 cd .build
 xcodegen --quiet
 set -- -project PurchasesTests.xcodeproj -scheme Host -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath dd

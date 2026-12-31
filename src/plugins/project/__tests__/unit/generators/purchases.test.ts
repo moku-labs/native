@@ -10,6 +10,9 @@ const CRATE = "plugins/moku-purchases";
 /** Where the Kotlin plugin class lives inside the crate. */
 const PLUGIN_KT = "android/src/main/java/app/moku/purchases/MokuPurchasesPlugin.kt";
 
+/** Where the Swift plugin class lives inside the crate. */
+const PLUGIN_SWIFT = "ios/Sources/MokuPurchasesPlugin.swift";
+
 /** The crate generated for android with shell and purchases composed. */
 const crate = () =>
   generatePurchases(
@@ -54,7 +57,10 @@ describe("generatePurchases", () => {
       `${CRATE}/android/build.gradle.kts`,
       `${CRATE}/android/src/main/AndroidManifest.xml`,
       `${CRATE}/android/proguard-rules.pro`,
-      `${CRATE}/${PLUGIN_KT}`
+      `${CRATE}/${PLUGIN_KT}`,
+      `${CRATE}/ios/Package.swift`,
+      `${CRATE}/ios/Sources/PurchasesStore.swift`,
+      `${CRATE}/${PLUGIN_SWIFT}`
     ]);
     for (const artifact of artifacts) {
       expect(artifact.content, artifact.path).toContain(
@@ -98,6 +104,34 @@ describe("generatePurchases", () => {
     expect(lib).toContain('Builder::new("moku-purchases")');
     expect(lib).toContain('register_android_plugin("app.moku.purchases", "MokuPurchasesPlugin")');
     expect(lib).not.toContain("js_init_script");
+  });
+
+  it("Rust links the C function Swift exports, and build.rs builds the package (bug: the iOS app does not link, or every call is refused)", () => {
+    const lib = purchasesFile("src/lib.rs");
+    const bound = /ios_plugin_binding!\((\w+)\)/.exec(lib)?.[1];
+
+    expect(bound).toBeDefined();
+    expect(lib).toContain(`register_ios_plugin(${bound})`);
+    expect(purchasesFile(PLUGIN_SWIFT)).toContain(`@_cdecl("${bound}")\npublic func `);
+    expect(purchasesFile("build.rs")).toContain('.ios_path("ios")');
+  });
+
+  it("every command of build.rs is an @objc method of the Swift plugin (bug: a command fails only on the iPhone)", () => {
+    const swift = purchasesFile(PLUGIN_SWIFT);
+
+    for (const command of quotedListAfter(purchasesFile("build.rs"), "COMMANDS")) {
+      expect(swift, command).toContain(`@objc public func ${command}(_ invoke: Invoke)`);
+    }
+  });
+
+  it("Swift pushes a purchase as kind purchase (bug: the page ignores the push, and a paid purchase never reaches the game)", () => {
+    expect(purchasesFile(PLUGIN_SWIFT)).toContain('__MOKU_NATIVE_PUSH__("purchase", ');
+  });
+
+  it("the Swift package has the crate's name (bug: the linker looks for a library that was never built)", () => {
+    expect(purchasesFile("ios/Package.swift")).toContain(
+      '.library(name: "tauri-plugin-moku-purchases", type: .static'
+    );
   });
 
   it("build.gradle.kts pins Play Billing to exactly 8.0.0 (bug: a floating 8.+ breaks reproducible builds)", () => {
